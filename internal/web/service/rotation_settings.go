@@ -95,6 +95,11 @@ func (r *RotationSchedule) tick(now time.Time, manual bool) error {
 		return errors.New("rotation already running")
 	}
 	defer r.mu.Unlock()
+	// Cron schedules at whole seconds. A callback that starts a few
+	// milliseconds later than the next one must not cost an extra minute.
+	if !manual {
+		now = now.Truncate(time.Second)
+	}
 	s, err := ReadRotationSettings()
 	if err != nil {
 		return errors.New("cannot read rotation settings")

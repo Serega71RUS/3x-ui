@@ -41,12 +41,16 @@ func TestRotationOptIn(t *testing.T) {
 	if got, e := ReadRotationSettings(); e != nil || got != s {
 		t.Fatal("settings not persisted")
 	}
-	now := time.Now()
-	if r.tick(now, false) != nil || r.tick(now.Add(time.Minute), false) != nil {
+	now := time.Unix(1800000000, 0)
+	late := now.Add(20 * time.Millisecond)
+	if r.tick(late, false) != nil || r.tick(now.Add(29*time.Minute), false) != nil {
 		t.Fatal("premature rotation")
 	}
-	if r.tick(now.Add(30*time.Minute), false) != ErrXrayNotRunning {
-		t.Fatal("expected rotation attempt")
+	for i := 1; i <= 3; i++ {
+		next := now.Add(time.Duration(i)*30*time.Minute + time.Duration(10-i)*time.Millisecond)
+		if r.tick(next, false) != ErrXrayNotRunning {
+			t.Fatal("expected rotation attempt despite subsecond cron jitter", i)
+		}
 	}
 }
 
