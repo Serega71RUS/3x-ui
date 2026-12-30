@@ -3,7 +3,9 @@ package service
 import (
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -38,7 +40,7 @@ func TestRotationOptIn(t *testing.T) {
 	if err := SaveRotationSettings(s); err != nil {
 		t.Fatal(err)
 	}
-	if got, e := ReadRotationSettings(); e != nil || got != s {
+	if got, e := ReadRotationSettings(); e != nil || !reflect.DeepEqual(got, s) {
 		t.Fatal("settings not persisted")
 	}
 	now := time.Unix(1800000000, 0)
@@ -48,7 +50,7 @@ func TestRotationOptIn(t *testing.T) {
 	}
 	for i := 1; i <= 3; i++ {
 		next := now.Add(time.Duration(i)*30*time.Minute + time.Duration(10-i)*time.Millisecond)
-		if r.tick(next, false) != ErrXrayNotRunning {
+		if !errors.Is(r.tick(next, false), ErrXrayNotRunning) {
 			t.Fatal("expected rotation attempt despite subsecond cron jitter", i)
 		}
 	}
@@ -110,5 +112,93 @@ func TestRotationRejectUnrelatedRoutes(t *testing.T) {
 	cfg := &xray.Config{RouterConfig: []byte(`{"balancers":[{"tag":"b1","selector":["pool-"]}]}`), OutboundConfigs: []byte(`[{"tag":"stop"},{"protocol":"freedom","tag":"pool-a"}]`)}
 	if _, err := rotationPool(cfg, "b1"); err == nil {
 		t.Fatal("unsafe pool")
+	}
+}
+
+func TestRotationMultiplePools(t *testing.T) {
+	setupSettingTestDB(t)
+	const old = `{"enabled":true,"minutes":1,"balancer":"a","probeURL":"https://probe.test/"}`
+	if err := (&SettingService{}).saveSetting(rotationKey, old); err != nil {
+		t.Fatal(err)
+	}
+	s, err := ReadRotationSettings()
+	if err != nil || s.Balancer != "a" || !s.Enabled {
+		t.Fatal("legacy settings")
+	}
+	b := s.RotationPolicy
+	b.Balancer = "b"
+	b.Minutes = 2
+	s.Additional = []RotationPolicy{s.RotationPolicy}
+	if SaveRotationSettings(s) == nil {
+		t.Fatal("duplicate accepted")
+	}
+	s.Additional = []RotationPolicy{b}
+	save := func() {
+		t.Helper()
+		if err := SaveRotationSettings(s); err != nil {
+			t.Fatal(err)
+		}
+	}
+	save()
+	r := RotationSchedule{}
+	base := time.Unix(1800000000, 0)
+	var calls string
+	failure := errors.New("unavailable")
+	attempt := func(p RotationPolicy) error {
+		calls += p.Balancer
+		if p.Balancer == "a" {
+			return failure
+		}
+		return nil
+	}
+	run := func(min int, tag, want string, wantErr bool) {
+		t.Helper()
+		calls = ""
+		err := r.run(base.Add(time.Duration(min)*time.Minute), tag != "", tag, attempt)
+		if (err != nil) != wantErr || calls != want {
+			t.Fatalf("minute %d got %q err %v", min, calls, err)
+		}
+	}
+	run(0, "", "", false)
+	run(1, "", "a", true)
+	run(2, "", "ab", true)
+	run(3, "b", "b", false)
+	run(3, "", "a", true)
+	run(3, "missing", "", true)
+	s.Additional = nil
+	s.Enabled = false
+	save()
+	run(4, "", "", false)
+	run(5, "", "b", false)
+	run(5, "a", "", true)
+	s.Additional = []RotationPolicy{}
+	save()
+	run(6, "b", "", true)
+	run(7, "", "", false)
+}
+
+func TestRotationInFlightIsPerTag(t *testing.T) {
+	setupSettingTestDB(t)
+	a := RotationPolicy{Enabled: true, Balancer: "a", Minutes: 1, ProbeURL: "https://probe.test/"}
+	b := a
+	b.Balancer = "b"
+	if err := SaveRotationSettings(RotationSettings{RotationPolicy: a, Additional: []RotationPolicy{b}}); err != nil {
+		t.Fatal(err)
+	}
+	r := RotationSchedule{}
+	now := time.Unix(1800000000, 0)
+	var calls string
+	record := func(p RotationPolicy) error { calls += p.Balancer; return nil }
+	err := r.run(now, true, "a", func(p RotationPolicy) error {
+		if err := r.run(now, true, "a", record); err == nil {
+			t.Fatal("overlapping attempt on same tag")
+		}
+		return r.run(now, true, "b", record)
+	})
+	if err != nil || calls != "b" {
+		t.Fatalf("independent attempt: %q %v", calls, err)
+	}
+	if err := r.run(now, true, "a", record); err != nil || calls != "ba" {
+		t.Fatal("tag still locked after completion")
 	}
 }

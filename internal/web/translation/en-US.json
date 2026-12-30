@@ -2482,6 +2482,8 @@
       "balancerSelectorRequired": "Pick at least one outbound",
       "balancerLive": "Live Target",
       "rotation": {
+        "add": "Add balancer",
+        "remove": "Remove",
         "title": "Graceful rotation",
         "exportHint": "Master · For a dedicated raw VLESS subscription, enter the inbound ID and exact client email. Clear both to disable pool export.",
         "inbound": "Inbound ID",

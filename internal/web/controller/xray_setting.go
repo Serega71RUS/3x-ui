@@ -524,7 +524,7 @@ func (a *XraySettingController) saveRotationSettings(c *gin.Context) {
 }
 
 func (a *XraySettingController) rotateNow(c *gin.Context) {
-	jsonObj(c, "", service.PanelRotation.RotateNow())
+	jsonObj(c, "", service.PanelRotation.RotateBalancer(c.PostForm("balancer")))
 }
 
 // routeTest asks the running core which outbound it would route a synthetic

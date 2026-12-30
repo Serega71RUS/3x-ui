@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import {
   Button,
+  Card,
   Form,
   Input,
   InputNumber,
@@ -14,15 +15,19 @@ import {
 import { useTranslation } from 'react-i18next';
 import { HttpUtil } from '@/utils';
 
-interface Policy {
-  exportInbound: number;
-  exportEmail: string;
+interface Pool {
   enabled: boolean;
   balancer: string;
   minutes: number;
   probeURL: string;
 }
 
+interface ExportFields {
+  exportInbound: number;
+  exportEmail: string;
+}
+type Policy = ExportFields & Pool & { additional?: Pool[] | null };
+type Fields = ExportFields & { pools: Pool[] };
 const endpoint = '/panel/api/xray/rotation';
 
 export default function RotationSettings({
@@ -33,12 +38,12 @@ export default function RotationSettings({
   refresh: () => Promise<void>;
 }) {
   const { t } = useTranslation();
-  const [form] = Form.useForm<Policy>();
+  const [form] = Form.useForm<Fields>();
   const [toast, holder] = message.useMessage();
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [canRotate, setCanRotate] = useState(false);
-  const enabled = Form.useWatch('enabled', form);
+  const pools = Form.useWatch('pools', form) ?? [];
   const label = (key: string) => t('pages.xray.rotation.' + key);
 
   async function show() {
@@ -46,28 +51,36 @@ export default function RotationSettings({
     try {
       const result = await HttpUtil.get<Policy>(endpoint);
       if (!result.success || !result.obj) return;
-      const policy = result.obj;
-      form.setFieldsValue({ ...policy, exportInbound: policy.exportInbound || undefined });
-      setCanRotate(policy.enabled);
+      const { exportInbound, exportEmail, additional, ...first } = result.obj;
+      form.setFieldsValue({
+        exportInbound: exportInbound || undefined,
+        exportEmail,
+        pools: [first, ...(additional ?? [])],
+      });
+      setCanRotate(true);
       setOpen(true);
     } finally {
       setBusy(false);
     }
   }
 
-  async function save(values: Policy) {
+  async function save(values: Fields) {
     setBusy(true);
     try {
+      const [first, ...additional] = values.pools.map((p) => ({
+        ...p,
+        balancer: p.balancer || '',
+        probeURL: p.probeURL?.trim() || '',
+      }));
       const settings = {
-        ...values,
+        ...first,
+        additional,
         exportInbound: values.exportInbound || 0,
         exportEmail: values.exportEmail?.trim() || '',
-        balancer: values.balancer || '',
-        probeURL: values.probeURL?.trim() || '',
       };
       const result = await HttpUtil.post(endpoint, { settings: JSON.stringify(settings) });
       if (result.success) {
-        setCanRotate(settings.enabled);
+        setCanRotate(true);
         toast.success(label('saved'));
       }
     } finally {
@@ -75,10 +88,10 @@ export default function RotationSettings({
     }
   }
 
-  async function rotate() {
+  async function rotate(balancer: string) {
     setBusy(true);
     try {
-      const result = await HttpUtil.post(endpoint + '/now', {}, { timeout: 60000 });
+      const result = await HttpUtil.post(endpoint + '/now', { balancer }, { timeout: 60000 });
       if (result.success) {
         toast.success(label('rotated'));
         await refresh();
@@ -104,9 +117,6 @@ export default function RotationSettings({
         mask={{ closable: !busy }}
         footer={
           <Space wrap>
-            <Button onClick={rotate} disabled={!canRotate || busy}>
-              {label('now')}
-            </Button>
             <Button onClick={() => setOpen(false)} disabled={busy}>
               {label('close')}
             </Button>
@@ -132,19 +142,89 @@ export default function RotationSettings({
               <Input autoComplete="off" maxLength={254} />
             </Form.Item>
           </Space>
-          <Form.Item name="enabled" label={label('enable')} valuePropName="checked">
-            <Switch />
-          </Form.Item>
           <Typography.Paragraph type="secondary">{label('hint')}</Typography.Paragraph>
-          <Form.Item name="balancer" label={label('tag')} rules={[{ required: !!enabled }]}>
-            <Select options={tags.map((value) => ({ value, label: value }))} allowClear />
-          </Form.Item>
-          <Form.Item name="minutes" label={label('minutes')} rules={[{ required: true }]}>
-            <InputNumber min={1} max={1440} precision={0} />
-          </Form.Item>
-          <Form.Item name="probeURL" label={label('probe')} rules={[{ required: !!enabled }]}>
-            <Input placeholder="https://example.org/health" autoComplete="off" />
-          </Form.Item>
+          <Form.List name="pools">
+            {(fields, { add, remove }) => (
+              <Space orientation="vertical" style={{ width: '100%' }}>
+                {fields.map(({ key, name }) => {
+                  const pool = pools[name];
+                  const enabled = !!pool?.enabled;
+                  const taken = new Set(pools.filter((_, i) => i !== name).map((p) => p?.balancer));
+                  return (
+                    <Card
+                      key={key}
+                      size="small"
+                      title={pool?.balancer || label('tag')}
+                      extra={
+                        name > 0 ? (
+                          <Button danger type="link" onClick={() => remove(name)}>
+                            {label('remove')}
+                          </Button>
+                        ) : null
+                      }
+                    >
+                      <Form.Item
+                        name={[name, 'enabled']}
+                        label={label('enable')}
+                        valuePropName="checked"
+                      >
+                        <Switch />
+                      </Form.Item>
+                      <Form.Item
+                        name={[name, 'balancer']}
+                        label={label('tag')}
+                        rules={[{ required: enabled || name > 0 }]}
+                      >
+                        <Select
+                          options={tags.map((value) => ({
+                            value,
+                            label: value,
+                            disabled: taken.has(value),
+                          }))}
+                          allowClear
+                        />
+                      </Form.Item>
+                      <Form.Item
+                        name={[name, 'minutes']}
+                        label={label('minutes')}
+                        rules={[{ required: true }]}
+                      >
+                        <InputNumber min={1} max={1440} precision={0} />
+                      </Form.Item>
+                      <Form.Item
+                        name={[name, 'probeURL']}
+                        label={label('probe')}
+                        rules={[{ required: enabled }]}
+                      >
+                        <Input placeholder="https://example.org/health" autoComplete="off" />
+                      </Form.Item>
+                      <Button
+                        disabled={!enabled || !canRotate || busy || !pool?.balancer}
+                        onClick={() => rotate(pool.balancer)}
+                      >
+                        {label('now')}
+                      </Button>
+                    </Card>
+                  );
+                })}
+                <Button
+                  block
+                  type="dashed"
+                  disabled={fields.length >= tags.length}
+                  onClick={() =>
+                    add({
+                      enabled: false,
+                      minutes: 30,
+                      probeURL: '',
+                      balancer: tags.find((t) => !pools.some((p) => p?.balancer === t)),
+                    })
+                  }
+                >
+                  {label('add')}
+                </Button>
+              </Space>
+            )}
+          </Form.List>
         </Form>
       </Modal>
     </>

@@ -5,6 +5,7 @@ import (
 	"crypto/ecdh"
 	"crypto/rand"
 	"encoding/base64"
+	"encoding/json"
 	"encoding/pem"
 	"fmt"
 	"io"
@@ -101,15 +102,24 @@ func TestRotationLive(t *testing.T) {
 	obs := refresh(true)
 	port := freeLoopbackPort(t)
 	cfg := balancerTestConfig{outbounds: allBalancerTestOutbounds}.build(t, port)
-	cfg.OutboundConfigs = mustJSON(t, append([]any{M{"tag": "blocked", "protocol": "blackhole"}}, obs...))
+	all := append([]any{M{"tag": "blocked", "protocol": "blackhole"}}, obs...)
+	var extra []M
+	if err := json.Unmarshal(mustJSON(t, obs), &extra); err != nil {
+		t.Fatal(err)
+	}
+	for i, v := range extra {
+		v["tag"] = fmt.Sprintf("second-%d", i)
+		all = append(all, v)
+	}
+	cfg.OutboundConfigs = mustJSON(t, all)
 	entry := freeLoopbackPort(t)
 	cfg.InboundConfigs = append(cfg.InboundConfigs, xray.InboundConfig{Tag: "test", Listen: mustJSON(t, "127.0.0.1"), Port: entry, Protocol: "dokodemo-door", Settings: mustJSON(t, M{"address": "127.0.0.1", "port": dest, "network": "tcp"})})
-	cfg.RouterConfig = mustJSON(t, M{"balancers": []M{{"tag": "b1", "selector": []string{"proxy-"}}}, "rules": []M{{"inboundTag": []string{"api"}, "outboundTag": "api", "type": "field"}, {"inboundTag": []string{"test"}, "balancerTag": "b1", "type": "field"}}})
+	cfg.RouterConfig = mustJSON(t, M{"balancers": []M{{"tag": "b1", "selector": []string{"proxy-"}}, {"tag": "b2", "selector": []string{"second-"}}}, "rules": []M{{"inboundTag": []string{"api"}, "outboundTag": "api", "type": "field"}, {"inboundTag": []string{"test"}, "balancerTag": "b1", "type": "field"}}})
 	proc, _ := startBalancerConfig(t, cfg, port)
 	prev := balancerOverrides
 	balancerOverrides = balancerOverrideSet{}
 	defer func() { balancerOverrides = prev }()
-	settings := RotationSettings{Enabled: true, Balancer: "b1", ProbeURL: health.URL, Minutes: 30}
+	settings := RotationSettings{RotationPolicy: RotationPolicy{Enabled: true, Balancer: "b1", ProbeURL: health.URL, Minutes: 30}}
 	if err := SaveRotationSettings(settings); err != nil {
 		t.Fatal(err)
 	}
@@ -143,6 +153,7 @@ func TestRotationLive(t *testing.T) {
 	persistent := dial()
 	defer persistent.Close()
 	check(persistent, 0)
+	settings.Additional = []RotationPolicy{{Enabled: true, Balancer: "b2", Minutes: 1, ProbeURL: health.URL}}
 	settings.ProbeURL = health.URL + "/fail"
 	if err := SaveRotationSettings(settings); err != nil {
 		t.Fatal(err)
@@ -153,6 +164,20 @@ func TestRotationLive(t *testing.T) {
 	if rejected.Load() != 2 {
 		t.Fatalf("expected two HTTPS rejections, got %d", rejected.Load())
 	}
+	if err := schedule.RotateBalancer("b2"); err != nil {
+		t.Fatal(err)
+	}
+	if liveBalancerOverride(t, proc, "b1") != "proxy-a" || liveBalancerOverride(t, proc, "b2") != "second-0" {
+		t.Fatal("manual rotation affected another pool")
+	}
+	// At the next shared deadline b1 has no healthy alternate. b2 must still advance.
+	if err := schedule.tick(time.Now().Add(31*time.Minute), false); err == nil {
+		t.Fatal("expected failed first pool")
+	}
+	if liveBalancerOverride(t, proc, "b1") != "proxy-a" || liveBalancerOverride(t, proc, "b2") != "second-1" {
+		t.Fatal("failure blocked independent pool")
+	}
+	check(persistent, 0)
 	settings.ProbeURL = health.URL
 	if err := SaveRotationSettings(settings); err != nil {
 		t.Fatal(err)
@@ -172,5 +197,8 @@ func TestRotationLive(t *testing.T) {
 		check(fresh, i)
 		fresh.Close()
 	}
-	t.Log("100 confirmed overrides, 10 unchanged refreshes, 100 fresh connections, 1 persistent connection")
+	if liveBalancerOverride(t, proc, "b2") != "second-1" {
+		t.Fatal("second target changed")
+	}
+	t.Log("two isolated pools, 100 confirmed overrides, 10 unchanged refreshes, 100 fresh connections, 1 persistent connection")
 }

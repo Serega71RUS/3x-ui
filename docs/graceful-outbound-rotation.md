@@ -14,9 +14,13 @@ Import into a new subscription with a dedicated prefix such as `lab`. Verify the
 
 In the consumer panel, open the same dialog. Leave the export fields empty on a consumer-only node. Select the dedicated balancer, set an interval of 1–1440 minutes (default 30), and enter an HTTPS URL under your control returning 2xx without redirects. Omit credentials, query strings and fragments. Enable rotation and save. Use the manual button to check the saved configuration.
 
-Settings are stored in the panel database. The scheduler checks once per minute. The first check after startup or a policy change starts a fresh interval. A manual attempt restarts that interval. Manual and scheduled attempts cannot overlap.
+Settings are stored in the panel database. Each card has its own enabled flag, interval, HTTPS probe and manual action. Add a card for every additional saved balancer. Use distinct tags and dedicated, non-overlapping selectors. The donor still exports one client per panel. Removing a card stops future rotations and leaves the Xray balancer and its current override in place.
 
-The admin API supports GET and POST at `/panel/api/xray/rotation`. POST accepts a form field named `settings` containing the full JSON object. POST to `/panel/api/xray/rotation/now` runs the saved policy immediately.
+The scheduler checks once per minute. The first check after startup or a policy change starts a fresh interval. A manual attempt restarts only that balancer's interval. Editing an unrelated card does not reset other timers. Attempts for the same tag cannot overlap. Due balancers run sequentially within a scheduler tick to limit temporary Xray processes. A failed pool is reported by tag and the remaining pools are still attempted.
+
+The admin API supports GET and POST at `/panel/api/xray/rotation`. POST accepts a form field named `settings` containing the full JSON object. POST to `/panel/api/xray/rotation/now` with the form field `balancer` runs only that saved tag. Omitting the tag runs the first card for compatibility. Unknown or disabled tags are rejected.
+
+The first card uses the original top-level fields. The optional `additional` array contains entries with `enabled`, `balancer`, `minutes` and `probeURL`. Omitting the array preserves existing additional cards. Sending an empty array removes them. Duplicate tags are rejected, including disabled entries.
 
 ```json
 {"exportInbound":0,"exportEmail":"","enabled":true,"balancer":"rotate-lab","minutes":30,"probeURL":"https://example.org/health"}
@@ -24,7 +28,7 @@ The admin API supports GET and POST at `/panel/api/xray/rotation`. POST accepts 
 
 Each attempt validates the current pool, walks tags in lexical order after the current override, and probes alternatives through the panel's temporary Xray tester in real mode. The process, config snapshot and current override must still match after probing. The job sets and reads back the override. If all probes fail, no switch is requested. An unconfirmed write requires checking the live core. The job does not issue outbound removal commands.
 
-The cron job takes ownership of that balancer. Manual selections within the pool are subject to rotation on the next tick. A target outside the pool pauses switching. Disabling the job does not clear an already applied override. The normal panel restart and config reconciliation rules still apply. Avoid removing pool members while traffic is live. A real subscription change, revocation, core restart or network outage may still interrupt sessions.
+The cron job takes ownership of each enabled balancer. Manual selections within the pool are subject to rotation on the next tick. A target outside the pool pauses switching. Disabling the job does not clear an already applied override. The normal panel restart and config reconciliation rules still apply. Avoid removing pool members while traffic is live. A real subscription change, revocation, core restart or network outage may still interrupt sessions.
 
 ## Verification
 
@@ -35,4 +39,4 @@ go test ./internal/sub ./internal/web/service -run '^TestRotation' -count=1
 XRAY_E2E_BINARY=/absolute/path/to/xray go test ./internal/web/service -run '^TestRotationLive$' -v -count=1
 ```
 
-The live test starts two loopback Xray processes, a local TLS target and an HTTP echo endpoint. It uses a synthetic subscription, SQLite and real HTTPS probes against a local test endpoint. It checks 100 switches with a persistent TCP connection and fresh connections, ten unchanged refreshes and a failed rotation when both alternatives return 503. It does not exercise the scheduled timer, production HTTPS reachability or the browser UI. The exporter is tested separately. The live test is skipped when XRAY_E2E_BINARY is unset.
+The live test starts two loopback Xray processes, a local TLS target and an HTTP echo endpoint. It uses a synthetic subscription, SQLite and real HTTPS probes against a local test endpoint. It verifies that a failed first pool leaves its route unchanged while the second pool advances. It checks 100 switches with a persistent TCP connection and fresh connections, ten unchanged refreshes and a failed rotation when both alternatives return 503. It does not exercise the scheduled timer, production HTTPS reachability or the browser UI. The exporter is tested separately. The live test is skipped when XRAY_E2E_BINARY is unset.

@@ -19,7 +19,7 @@ func TestRotationExport(t *testing.T) {
 	in.Id = 7
 	render := func() string { return (&SubService{}).genVlessLink(in, "user") }
 	set := func(id int, email string) {
-		if err := service.SaveRotationSettings(service.RotationSettings{Minutes: 30, ExportInbound: id, ExportEmail: email}); err != nil {
+		if err := service.SaveRotationSettings(service.RotationSettings{RotationPolicy: service.RotationPolicy{Minutes: 30}, ExportInbound: id, ExportEmail: email}); err != nil {
 			t.Fatal(err)
 		}
 	}

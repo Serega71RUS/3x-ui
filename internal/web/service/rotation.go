@@ -16,7 +16,7 @@ import (
 type RotationJob struct {
 	tag      string
 	probeURL string
-	expected *RotationSettings
+	expected *RotationPolicy
 }
 
 type variant struct {
@@ -140,7 +140,7 @@ func (j *RotationJob) rotate(probe func(*xray.Config, variant) bool) error {
 	defer rotationCommit.Unlock()
 	if j.expected != nil {
 		latest, e := ReadRotationSettings()
-		if e != nil || latest != *j.expected {
+		if e != nil || !latest.contains(*j.expected) {
 			return errors.New("rotation settings changed during probe")
 		}
 	}

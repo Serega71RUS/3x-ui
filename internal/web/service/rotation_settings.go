@@ -3,6 +3,7 @@ package service
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/url"
 	"strings"
 	"sync"
@@ -17,16 +18,52 @@ const rotationKey = "outboundRotationV1"
 type RotationSettings struct {
 	ExportInbound int    `json:"exportInbound"`
 	ExportEmail   string `json:"exportEmail"`
-	Enabled       bool   `json:"enabled"`
-	Balancer      string `json:"balancer"`
-	Minutes       int    `json:"minutes"`
-	ProbeURL      string `json:"probeURL"`
+	// Keep the first pool inline so V1 settings remain usable without migration.
+	RotationPolicy
+	Additional []RotationPolicy `json:"additional"`
+}
+
+type RotationPolicy struct {
+	Enabled  bool   `json:"enabled"`
+	Balancer string `json:"balancer"`
+	Minutes  int    `json:"minutes"`
+	ProbeURL string `json:"probeURL"`
 }
 
 func (s RotationSettings) validate() error {
 	if s.ExportInbound < 0 || (s.ExportInbound == 0) != (s.ExportEmail == "") || len(s.ExportEmail) > 254 || strings.TrimSpace(s.ExportEmail) != s.ExportEmail {
 		return errors.New("provide both inbound ID and client email, or neither")
 	}
+	seen := make(map[string]bool)
+	for i, p := range s.policies() {
+		if i > 0 && p.Balancer == "" {
+			return errors.New("additional balancer tag required")
+		}
+		if seen[p.Balancer] {
+			return errors.New("duplicate rotation balancer")
+		}
+		seen[p.Balancer] = true
+		if err := p.validate(); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s RotationSettings) policies() []RotationPolicy {
+	return append([]RotationPolicy{s.RotationPolicy}, s.Additional...)
+}
+
+func (s RotationSettings) contains(p RotationPolicy) bool {
+	for _, candidate := range s.policies() {
+		if candidate == p {
+			return true
+		}
+	}
+	return false
+}
+
+func (s RotationPolicy) validate() error {
 	if s.Minutes < 1 || s.Minutes > 1440 {
 		return errors.New("rotation interval must be 1–1440 minutes")
 	}
@@ -43,7 +80,7 @@ func (s RotationSettings) validate() error {
 }
 
 func ReadRotationSettings() (RotationSettings, error) {
-	s := RotationSettings{Minutes: 30}
+	s := RotationSettings{RotationPolicy: RotationPolicy{Minutes: 30}}
 	db := database.GetDB()
 	if db == nil {
 		return s, nil
@@ -62,6 +99,16 @@ func ReadRotationSettings() (RotationSettings, error) {
 var rotationCommit sync.Mutex
 
 func SaveRotationSettings(s RotationSettings) error {
+	rotationCommit.Lock()
+	defer rotationCommit.Unlock()
+	// A single-pool client omits the list. Only an explicit [] removes all extras.
+	if s.Additional == nil {
+		previous, err := ReadRotationSettings()
+		if err != nil {
+			return err
+		}
+		s.Additional = previous.Additional
+	}
 	if err := s.validate(); err != nil {
 		return err
 	}
@@ -69,17 +116,19 @@ func SaveRotationSettings(s RotationSettings) error {
 	if err != nil {
 		return err
 	}
-	rotationCommit.Lock()
-	defer rotationCommit.Unlock()
 	return (&SettingService{}).saveSetting(rotationKey, string(b))
 }
 
-// The scheduler and manual button share a single flight. Its timer is reset
-// when settings change or the panel starts. There is no catch-up on restart.
+// Per-tag state survives reordering. Never hold the schedule lock during HTTPS.
+type rotationTimer struct {
+	policy  RotationPolicy
+	next    time.Time
+	running bool
+}
+
 type RotationSchedule struct {
-	mu       sync.Mutex
-	previous RotationSettings
-	next     time.Time
+	mu     sync.Mutex
+	timers map[string]*rotationTimer
 }
 
 var PanelRotation RotationSchedule
@@ -89,40 +138,88 @@ func (r *RotationSchedule) Run() {
 		logger.Warning("outbound rotation: ", err)
 	}
 }
-func (r *RotationSchedule) RotateNow() error { return r.tick(time.Now(), true) }
+func (r *RotationSchedule) RotateNow() error { return r.RotateBalancer("") }
+func (r *RotationSchedule) RotateBalancer(tag string) error {
+	return r.run(time.Now(), true, tag, applyRotation)
+}
 func (r *RotationSchedule) tick(now time.Time, manual bool) error {
-	if !r.mu.TryLock() {
-		return errors.New("rotation already running")
-	}
-	defer r.mu.Unlock()
-	// Cron schedules at whole seconds. A callback that starts a few
-	// milliseconds later than the next one must not cost an extra minute.
-	if !manual {
-		now = now.Truncate(time.Second)
-	}
-	s, err := ReadRotationSettings()
-	if err != nil {
-		return errors.New("cannot read rotation settings")
-	}
-	interval := time.Duration(s.Minutes) * time.Minute
-	if s != r.previous {
-		r.previous = s
-		r.next = now.Add(interval)
-	}
-	if !s.Enabled {
-		if manual {
-			return errors.New("rotation disabled")
-		}
-		return nil
-	}
-	if !manual && now.Before(r.next) {
-		return nil
-	}
-	r.next = now.Add(interval)
-	job := RotationJob{tag: s.Balancer, probeURL: s.ProbeURL, expected: &s}
+	return r.run(now, manual, "", applyRotation)
+}
+func applyRotation(p RotationPolicy) error {
+	job := RotationJob{tag: p.Balancer, probeURL: p.ProbeURL, expected: &p}
 	if err := job.rotate(job.healthy); err != nil {
 		return err
 	}
-	logger.Info("outbound rotation: verified new target")
+	logger.Infof("outbound rotation: verified new target for %q", p.Balancer)
 	return nil
+}
+func (r *RotationSchedule) run(now time.Time, manual bool, tag string, rotate func(RotationPolicy) error) error {
+	// Cron callbacks can start a few milliseconds later than the next one.
+	if !manual {
+		now = now.Truncate(time.Second)
+	}
+	r.mu.Lock()
+	s, err := ReadRotationSettings()
+	if err != nil {
+		r.mu.Unlock()
+		return errors.New("cannot read rotation settings")
+	}
+	if manual && tag == "" {
+		tag = s.Balancer
+	}
+	active := make(map[string]*rotationTimer)
+	var due []RotationPolicy
+	for _, p := range s.policies() {
+		t := r.timers[p.Balancer]
+		if t == nil {
+			t = &rotationTimer{}
+		}
+		active[p.Balancer] = t
+		if t.policy != p {
+			t.policy = p
+			t.next = now.Add(time.Duration(p.Minutes) * time.Minute)
+		}
+		if !p.Enabled || (manual && p.Balancer != tag) {
+			continue
+		}
+		if manual || !now.Before(t.next) {
+			due = append(due, p)
+		}
+	}
+	for k, t := range r.timers {
+		if t.running && active[k] == nil {
+			active[k] = t
+		}
+	}
+	r.timers = active
+	r.mu.Unlock()
+	if manual && len(due) == 0 {
+		return errors.New("rotation disabled or unknown balancer")
+	}
+	var failures []error
+	for _, p := range due {
+		r.mu.Lock()
+		t := r.timers[p.Balancer]
+		if t == nil || t.policy != p || t.running || (!manual && now.Before(t.next)) {
+			r.mu.Unlock()
+			if manual {
+				return errors.New("rotation busy or settings changed")
+			}
+			continue
+		}
+		t.running = true
+		t.next = now.Add(time.Duration(p.Minutes) * time.Minute)
+		r.mu.Unlock()
+		err := func() error {
+			defer func() { r.mu.Lock(); t.running = false; r.mu.Unlock() }()
+			return rotate(p)
+		}()
+		if err != nil {
+			if manual {
+				return err
+			}
+			failures = append(failures, fmt.Errorf("%q: %w", p.Balancer, err))
+		}
+	}
+	return errors.Join(failures...)
 }
