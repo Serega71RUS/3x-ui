@@ -1,0 +1,38 @@
+# Graceful outbound rotation (experimental)
+
+Lab only. Both features are opt-in. No database migration or changes to Xray-core are required. The server and consumer can be configured independently. Use a dedicated test client and subscription. Do not repurpose the current default outbound.
+
+## Export on the donor
+
+Open Xray > Balancers > Graceful rotation as an administrator. Enter inbound ID `7` and the exact client email field `lab-client` for this example. Save both fields together. Clear both to disable pool export. Leave automatic rotation off on a donor-only panel. Only one pair is supported. The raw VLESS XHTTP REALITY link generator emits up to three normal links with the same account. SNI and nonempty hexadecimal ShortID sets are sorted and deduplicated. The first three names are paired with IDs in order, wrapping when fewer IDs are available. At least two names and one valid ID are required. The links use stable remarks such as `rotation-7-1`. Reordering the same list does not change the pool. Changes to membership can replace existing variants.
+
+Use the basic raw export without external proxies or host overrides. With no opt-in, a different client, or insufficient variants, the usual generator remains in effect. This is not a new format for JSON or Clash. The intended consumer is a dedicated node that may receive multiple allowed pairs.
+
+## Consumer
+
+Import into a new subscription with a dedicated prefix such as `lab`. Verify the generated tags before routing traffic. Create a balancer such as `rotate-lab` with a single selector `lab-rotation-7-` and route only the test inbound to that balancer. Exclude unrelated routes and the default outbound. Check the underlying strategy and fallback independently. Until the first successful override, the balancer uses its existing strategy.
+
+In the consumer panel, open the same dialog. Leave the export fields empty on a consumer-only node. Select the dedicated balancer, set an interval of 1–1440 minutes (default 30), and enter an HTTPS URL under your control returning 2xx without redirects. Omit credentials, query strings and fragments. Enable rotation and save. Use the manual button to check the saved configuration.
+
+Settings are stored in the panel database. The scheduler checks once per minute. The first check after startup or a policy change starts a fresh interval. A manual attempt restarts that interval. Manual and scheduled attempts cannot overlap.
+
+The admin API supports GET and POST at `/panel/api/xray/rotation`. POST accepts a form field named `settings` containing the full JSON object. POST to `/panel/api/xray/rotation/now` runs the saved policy immediately.
+
+```json
+{"exportInbound":0,"exportEmail":"","enabled":true,"balancer":"rotate-lab","minutes":30,"probeURL":"https://example.org/health"}
+```
+
+Each attempt validates the current pool, walks tags in lexical order after the current override, and probes alternatives through the panel's temporary Xray tester in real mode. The process, config snapshot and current override must still match after probing. The job sets and reads back the override. If all probes fail, no switch is requested. An unconfirmed write requires checking the live core. The job does not issue outbound removal commands.
+
+The cron job takes ownership of that balancer. Manual selections within the pool are subject to rotation on the next tick. A target outside the pool pauses switching. Disabling the job does not clear an already applied override. The normal panel restart and config reconciliation rules still apply. Avoid removing pool members while traffic is live. A real subscription change, revocation, core restart or network outage may still interrupt sessions.
+
+## Verification
+
+Run the following in a Linux checkout with CGO and the toolchain from go.mod.
+
+```sh
+go test ./internal/sub ./internal/web/service -run '^TestRotation' -count=1
+XRAY_E2E_BINARY=/absolute/path/to/xray go test ./internal/web/service -run '^TestRotationLive$' -v -count=1
+```
+
+The live test starts two loopback Xray processes, a local TLS target and an HTTP echo endpoint. It uses a synthetic subscription, SQLite and real HTTPS probes against a local test endpoint. It checks 100 switches with a persistent TCP connection and fresh connections, ten unchanged refreshes and a failed rotation when both alternatives return 503. It does not exercise the scheduled timer, production HTTPS reachability or the browser UI. The exporter is tested separately. The live test is skipped when XRAY_E2E_BINARY is unset.

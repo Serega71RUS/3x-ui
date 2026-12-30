@@ -85,6 +85,11 @@ func startBalancerTestXray(t *testing.T, spec balancerTestConfig) (*xray.Process
 // so clients still holding the old core's port reach the new one.
 func startBalancerTestXrayOnPort(t *testing.T, spec balancerTestConfig, apiPort int) (*xray.Process, int) {
 	t.Helper()
+	return startBalancerConfig(t, spec.build(t, apiPort), apiPort)
+}
+
+func startBalancerConfig(t *testing.T, cfg *xray.Config, apiPort int) (*xray.Process, int) {
+	t.Helper()
 	bin := os.Getenv("XRAY_E2E_BINARY")
 	if bin == "" {
 		t.Skip("set XRAY_E2E_BINARY to an xray built from go.mod's xray-core (go build github.com/xtls/xray-core/main)")
@@ -95,7 +100,7 @@ func startBalancerTestXrayOnPort(t *testing.T, spec balancerTestConfig, apiPort 
 	}
 	t.Setenv("XUI_BIN_FOLDER", binDir)
 
-	process := xray.NewTestProcess(spec.build(t, apiPort), filepath.Join(binDir, "config.json"))
+	process := xray.NewTestProcess(cfg, filepath.Join(binDir, "config.json"))
 	if err := process.Start(); err != nil {
 		t.Fatalf("start xray: %v", err)
 	}

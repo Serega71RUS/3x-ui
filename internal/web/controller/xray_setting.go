@@ -71,6 +71,9 @@ func (a *XraySettingController) initRouter(g *gin.RouterGroup) {
 	g.POST("/reconnectOpenVPN", a.reconnectOpenVPN)
 	g.POST("/balancerStatus", a.balancerStatus)
 	g.POST("/balancerOverride", a.balancerOverride)
+	g.GET("/rotation", a.rotationSettings)
+	g.POST("/rotation", a.saveRotationSettings)
+	g.POST("/rotation/now", a.rotateNow)
 	g.POST("/routeTest", a.routeTest)
 	g.GET("/masterRouting", a.listMasterRouting)
 	g.POST("/masterRouting", a.acceptMasterRouting)
@@ -503,6 +506,25 @@ func (a *XraySettingController) balancerOverride(c *gin.Context) {
 		return
 	}
 	jsonObj(c, "", nil)
+}
+
+func (a *XraySettingController) rotationSettings(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
+	settings, err := service.ReadRotationSettings()
+	jsonObj(c, settings, err)
+}
+
+func (a *XraySettingController) saveRotationSettings(c *gin.Context) {
+	var settings service.RotationSettings
+	if err := json.Unmarshal([]byte(c.PostForm("settings")), &settings); err != nil {
+		jsonMsg(c, "", common.NewError("invalid rotation settings"))
+		return
+	}
+	jsonObj(c, "", service.SaveRotationSettings(settings))
+}
+
+func (a *XraySettingController) rotateNow(c *gin.Context) {
+	jsonObj(c, "", service.PanelRotation.RotateNow())
 }
 
 // routeTest asks the running core which outbound it would route a synthetic

@@ -1,0 +1,54 @@
+package sub
+
+import (
+	"encoding/base64"
+	"fmt"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/mhsanaei/3x-ui/v3/internal/database/dbtest"
+	"github.com/mhsanaei/3x-ui/v3/internal/util/link"
+	"github.com/mhsanaei/3x-ui/v3/internal/web/service"
+)
+
+func TestRotationExport(t *testing.T) {
+	dbtest.InitDB(t, filepath.Join(t.TempDir(), "rotation.db"))
+	raw := fmt.Sprintf(`{"network":"xhttp","security":"reality","xhttpSettings":{"path":"/lab","mode":"auto"},"realitySettings":{"serverNames":["c.test","a.test","b.test","b.test"],"shortIds":["cc","aa","bb"],"settings":{"publicKey":"%s","fingerprint":"chrome"}}}`, base64.RawURLEncoding.EncodeToString(make([]byte, 32)))
+	in := charVlessInbound(raw)
+	in.Id = 7
+	render := func() string { return (&SubService{}).genVlessLink(in, "user") }
+	set := func(id int, email string) {
+		if err := service.SaveRotationSettings(service.RotationSettings{Minutes: 30, ExportInbound: id, ExportEmail: email}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for id, email := range map[int]string{0: "", 7: "someone", 8: "user"} {
+		set(id, email)
+		if len(splitLinkLines(render())) != 1 {
+			t.Fatal("unselected client got a pool")
+		}
+	}
+	set(7, "user")
+	first := render()
+	obs, ids, err := link.ParseSubscriptionBody([]byte(first))
+	if err != nil || len(obs) != 3 || len(ids) != 3 {
+		t.Fatal("invalid raw subscription")
+	}
+	for i, o := range obs {
+		r := o["streamSettings"].(map[string]any)["realitySettings"].(map[string]any)
+		if r["serverName"] != []string{"a.test", "b.test", "c.test"}[i] || r["shortId"] != []string{"aa", "bb", "cc"}[i] {
+			t.Fatal("unstable pair", i)
+		}
+	}
+	in.StreamSettings = strings.Replace(raw, `"cc","aa","bb"`, `"bb","cc","aa"`, 1)
+	for range 20 {
+		if render() != first {
+			t.Fatal("unchanged pool produced different links")
+		}
+	}
+	in.StreamSettings = strings.Replace(raw, `"c.test","a.test","b.test","b.test"`, `"only.test"`, 1)
+	if len(splitLinkLines(render())) != 1 {
+		t.Fatal("not enough variants")
+	}
+}

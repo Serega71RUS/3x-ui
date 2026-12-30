@@ -149,7 +149,7 @@ func TestPanelUpdateRequiresNodeAdminScope(t *testing.T) {
 	}
 }
 
-func TestManagedOpenVPNConfigurationAndReconnectRequireAdmin(t *testing.T) {
+func TestManagedOpenVPNAndRotationRequireAdmin(t *testing.T) {
 	engine, auth := newAPIAuthTestEngine(t)
 	api := engine.Group("/panel/api", auth.checkAPIAuth, auth.enforceTokenScope)
 	NewXraySettingController(api)
@@ -166,6 +166,9 @@ func TestManagedOpenVPNConfigurationAndReconnectRequireAdmin(t *testing.T) {
 			{http.MethodPost, "/reconnectOpenVPN"},
 			{http.MethodGet, "/openvpnStatus"},
 			{http.MethodPost, "/openvpnPreflight"},
+			{http.MethodGet, "/rotation"},
+			{http.MethodPost, "/rotation"},
+			{http.MethodPost, "/rotation/now"},
 		} {
 			path := endpoint.path
 			req := httptest.NewRequest(endpoint.method, "/panel/api/xray"+path, nil)

@@ -1746,6 +1746,9 @@ func (s *SubService) genVlessLink(inbound *model.Inbound, email string) string {
 	}
 
 	link := fmt.Sprintf("vless://%s@%s", encodeLinkUserinfo(uuid), joinHostPort(address, port))
+	if pool := rotationLinks(inbound.Id, email, link, stream, params); pool != "" {
+		return pool
+	}
 	return buildLinkWithParams(link, params, s.genRemark(inbound, email, "", streamNetwork))
 }
 

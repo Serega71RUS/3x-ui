@@ -1,0 +1,176 @@
+package service
+
+import (
+	"bufio"
+	"crypto/ecdh"
+	"crypto/rand"
+	"encoding/base64"
+	"encoding/pem"
+	"fmt"
+	"io"
+	"log"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/mhsanaei/3x-ui/v3/internal/xray"
+)
+
+// TestRotationLive runs both cores on loopback. One account, three REALITY
+// variants. The long-lived HTTP/1.1 socket has no reconnect or retry path.
+func TestRotationLive(t *testing.T) {
+	bin := os.Getenv("XRAY_E2E_BINARY")
+	if bin == "" {
+		t.Skip("requires XRAY_E2E_BINARY")
+	}
+	setupSettingTestDB(t)
+	type M = map[string]any
+	echo := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, r.URL.Path) }))
+	defer echo.Close()
+	var rejected atomic.Int32
+	health := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/fail" {
+			rejected.Add(1)
+			w.WriteHeader(503)
+			return
+		}
+		w.WriteHeader(204)
+	}))
+	defer health.Close()
+	cert := filepath.Join(t.TempDir(), "probe.pem")
+	if err := os.WriteFile(cert, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: health.Certificate().Raw}), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("SSL_CERT_FILE", cert)
+	target := httptest.NewUnstartedServer(http.NotFoundHandler())
+	target.Config.ErrorLog = log.New(io.Discard, "", 0)
+	target.EnableHTTP2 = true
+	target.StartTLS()
+	defer target.Close()
+	key, err := ecdh.X25519().GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	enc := base64.RawURLEncoding.EncodeToString
+	const account = "00000000-0000-4000-8000-000000000001"
+	fin := freeLoopbackPort(t)
+	names := []string{"a.test", "b.test", "c.test"}
+	sids := []string{"aa", "bb", "cc"}
+	dest := echo.Listener.Addr().(*net.TCPAddr).Port
+	rs := M{"target": target.Listener.Addr().String(), "privateKey": enc(key.Bytes()), "shortIds": sids, "serverNames": names}
+	stream := M{"security": "reality", "network": "xhttp", "realitySettings": rs, "xhttpSettings": M{"path": "/lab", "mode": "auto"}}
+	inbound := M{"protocol": "vless", "listen": "127.0.0.1", "port": fin, "streamSettings": stream, "settings": M{"decryption": "none", "clients": []M{{"id": account}}}}
+	firewall := []M{{"action": "allow", "ip": []string{"127.0.0.1"}, "port": dest}, {"action": "allow", "ip": []string{"127.0.0.1"}, "port": health.Listener.Addr().(*net.TCPAddr).Port}, {"action": "block"}}
+	path := filepath.Join(t.TempDir(), "fin.json")
+	data := mustJSON(t, M{"log": M{"loglevel": "error"}, "inbounds": []M{inbound}, "outbounds": []M{{"protocol": "freedom", "settings": M{"firewall": firewall}}}})
+	if err := os.WriteFile(path, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.CommandContext(t.Context(), bin, "run", "-c", path)
+
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { cmd.Process.Kill(); cmd.Wait() }()
+	subID := serveOutboundSubscription(t, "proxy", func(_ int) string {
+		var lines []string
+		for i, name := range names {
+			lines = append(lines, fmt.Sprintf("vless://%s@127.0.0.1:%d?security=reality&type=xhttp&path=%%2Flab&fp=chrome&pbk=%s&sni=%s&sid=%s#%c", account, fin, enc(key.PublicKey().Bytes()), name, sids[i], 'a'+i))
+		}
+		return strings.Join(lines, "\n")
+	})
+	refresh := func(want bool) []any {
+		svc := OutboundSubscriptionService{}
+		sub, e := svc.Get(subID)
+		if e != nil {
+			t.Fatal(e)
+		}
+		obs, changed, e := svc.fetchAndStore(sub)
+		if e != nil || len(obs) != 3 || changed != want {
+			t.Fatalf("refresh changed=%v size=%d err=%v", changed, len(obs), e)
+		}
+		return obs
+	}
+	obs := refresh(true)
+	port := freeLoopbackPort(t)
+	cfg := balancerTestConfig{outbounds: allBalancerTestOutbounds}.build(t, port)
+	cfg.OutboundConfigs = mustJSON(t, append([]any{M{"tag": "blocked", "protocol": "blackhole"}}, obs...))
+	entry := freeLoopbackPort(t)
+	cfg.InboundConfigs = append(cfg.InboundConfigs, xray.InboundConfig{Tag: "test", Listen: mustJSON(t, "127.0.0.1"), Port: entry, Protocol: "dokodemo-door", Settings: mustJSON(t, M{"address": "127.0.0.1", "port": dest, "network": "tcp"})})
+	cfg.RouterConfig = mustJSON(t, M{"balancers": []M{{"tag": "b1", "selector": []string{"proxy-"}}}, "rules": []M{{"inboundTag": []string{"api"}, "outboundTag": "api", "type": "field"}, {"inboundTag": []string{"test"}, "balancerTag": "b1", "type": "field"}}})
+	proc, _ := startBalancerConfig(t, cfg, port)
+	prev := balancerOverrides
+	balancerOverrides = balancerOverrideSet{}
+	defer func() { balancerOverrides = prev }()
+	settings := RotationSettings{Enabled: true, Balancer: "b1", ProbeURL: health.URL, Minutes: 30}
+	if err := SaveRotationSettings(settings); err != nil {
+		t.Fatal(err)
+	}
+	schedule := RotationSchedule{}
+	if err := schedule.RotateNow(); err != nil {
+		t.Fatal(err)
+	}
+	dial := func() net.Conn {
+		c, e := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", entry), 3*time.Second)
+		if e != nil {
+			t.Fatal(e)
+		}
+		return c
+	}
+	check := func(c net.Conn, n int) {
+		c.SetDeadline(time.Now().Add(4 * time.Second))
+		url := fmt.Sprintf("/%d", n)
+		if _, e := fmt.Fprintf(c, "GET %s HTTP/1.1\r\nHost: lab.test\r\n\r\n", url); e != nil {
+			t.Fatal(e)
+		}
+		response, e := http.ReadResponse(bufio.NewReader(c), nil)
+		if e != nil {
+			t.Fatalf("request %d failed: %v", n, e)
+		}
+		defer response.Body.Close()
+		b, e := io.ReadAll(response.Body)
+		if e != nil || string(b) != url {
+			t.Fatal("echo mismatch")
+		}
+	}
+	persistent := dial()
+	defer persistent.Close()
+	check(persistent, 0)
+	settings.ProbeURL = health.URL + "/fail"
+	if err := SaveRotationSettings(settings); err != nil {
+		t.Fatal(err)
+	}
+	if schedule.RotateNow() == nil || liveBalancerOverride(t, proc, "b1") != "proxy-a" {
+		t.Fatal("failed probe changed route")
+	}
+	if rejected.Load() != 2 {
+		t.Fatalf("expected two HTTPS rejections, got %d", rejected.Load())
+	}
+	settings.ProbeURL = health.URL
+	if err := SaveRotationSettings(settings); err != nil {
+		t.Fatal(err)
+	}
+	for i := 1; i <= 100; i++ {
+		if i%10 == 0 {
+			refresh(false)
+		}
+		if err := schedule.RotateNow(); err != nil {
+			t.Fatal(err)
+		}
+		if liveBalancerOverride(t, proc, "b1") != fmt.Sprintf("proxy-%c", 'a'+i%3) {
+			t.Fatal("wrong override", i)
+		}
+		check(persistent, i)
+		fresh := dial()
+		check(fresh, i)
+		fresh.Close()
+	}
+	t.Log("100 confirmed overrides, 10 unchanged refreshes, 100 fresh connections, 1 persistent connection")
+}

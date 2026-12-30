@@ -24,6 +24,7 @@ import {
 } from '@ant-design/icons';
 import type { ColumnsType } from 'antd/es/table';
 
+import RotationSettings from './RotationSettings';
 import BalancerFormModal from './BalancerFormModal';
 import type { BalancerFormValue } from './BalancerFormModal';
 import { syncObservatories } from './balancer-helpers';
@@ -492,6 +493,7 @@ export default function BalancersTab({
 
   const balancerSettingsTab = (
     <Space orientation="vertical" size="middle" style={{ width: '100%' }}>
+      <RotationSettings tags={rows.map((row) => row.tag).filter(Boolean)} refresh={refreshLive} />
       {rows.length === 0 ? (
         <Empty description={t('emptyBalancersDesc')}>
           <Button type="primary" icon={<PlusOutlined aria-hidden />} onClick={openAdd}>
