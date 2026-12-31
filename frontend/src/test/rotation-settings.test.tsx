@@ -37,6 +37,7 @@ it('rotates a saved pool and blocks manual rotation after disabling it', async (
   expect(url).toBe(endpoint);
   expect(JSON.parse((data as { settings: string }).settings)).toEqual({
     ...policy,
+    exportAllSNI: false,
     additionalExports: [],
     additional: [],
     enabled: false,
@@ -72,7 +73,14 @@ it('targets just the second pool and removes it explicitly', async () => {
   await waitFor(() => expect(HttpUtil.post).toHaveBeenCalledTimes(2));
   expect(
     JSON.parse((vi.mocked(HttpUtil.post).mock.calls[1][1] as { settings: string }).settings),
-  ).toEqual({ ...p, exportInbound: 0, exportEmail: '', additionalExports: [], additional: [] });
+  ).toEqual({
+    ...p,
+    exportInbound: 0,
+    exportEmail: '',
+    exportAllSNI: false,
+    additionalExports: [],
+    additional: [],
+  });
 });
 
 it('loads a legacy export and keeps the second rule active when disabling the first', async () => {
@@ -97,7 +105,7 @@ it('loads a legacy export and keeps the second rule active when disabling the fi
   vi.mocked(HttpUtil.post).mockResolvedValue(new Msg(true, '', null));
   const { container } = renderWithProviders(<RotationSettings tags={[]} refresh={vi.fn()} />);
   fireEvent.click(container.querySelector('button')!);
-  await waitFor(() => expect(screen.getAllByRole('switch')).toHaveLength(3));
+  await waitFor(() => expect(screen.getAllByRole('switch')).toHaveLength(5));
   expect(screen.getByText('first')).toBeTruthy();
   expect(screen.getByText('second')).toBeTruthy();
   fireEvent.click(screen.getAllByRole('switch')[0]);
@@ -109,6 +117,38 @@ it('loads a legacy export and keeps the second rule active when disabling the fi
     additional: [],
     exportInbound: 0,
     exportEmail: '',
+    exportAllSNI: false,
     additionalExports: [{ inbound: 6, email: 'first', enabled: false }, extra],
+  });
+});
+it('opts just the selected export into all 50 names', async () => {
+  vi.clearAllMocks();
+  const p = {
+    enabled: false,
+    balancer: '',
+    minutes: 30,
+    probeURL: '',
+    exportInbound: 6,
+    exportEmail: 'west',
+  };
+  vi.mocked(HttpUtil.get)
+    .mockResolvedValueOnce(new Msg(true, '', p))
+    .mockResolvedValueOnce(
+      new Msg(true, '', [{ id: 6, remark: 'west', count: 50, clients: ['west'] }]),
+    );
+  vi.mocked(HttpUtil.post).mockResolvedValue(new Msg(true, '', null));
+  const { container } = renderWithProviders(<RotationSettings tags={[]} refresh={vi.fn()} />);
+  fireEvent.click(container.querySelector('button')!);
+  await screen.findByText(/3 \/ 50/);
+  fireEvent.click(screen.getAllByRole('switch')[1]);
+  await screen.findByText(/50 \/ 50/);
+  fireEvent.click(document.querySelector('.ant-modal-footer .ant-btn-primary')!);
+  await waitFor(() => expect(HttpUtil.post).toHaveBeenCalledTimes(1));
+  const [, data] = vi.mocked(HttpUtil.post).mock.calls[0];
+  expect(JSON.parse((data as { settings: string }).settings)).toEqual({
+    ...p,
+    additional: [],
+    exportAllSNI: true,
+    additionalExports: [],
   });
 });

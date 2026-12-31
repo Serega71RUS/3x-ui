@@ -86,14 +86,14 @@ func TestRotationSubscriptionRefresh(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		got, err := nextVariant(pool, "pool-a", func(v variant) bool { return v.tag != "pool-b" })
+		got, err := (&rotationCursor{}).nextVariant(pool, "pool-a", func(v variant) bool { return v.tag != "pool-b" })
 		if err != nil || got != "pool-c" {
 			t.Fatal("failed to skip unavailable target")
 		}
-		if _, err := nextVariant(pool, "pool-a", func(variant) bool { return false }); err == nil {
+		if _, err := (&rotationCursor{}).nextVariant(pool, "pool-a", func(variant) bool { return false }); err == nil {
 			t.Fatal("all unhealthy")
 		}
-		if _, err := nextVariant(pool, "other", func(variant) bool { return true }); err == nil {
+		if _, err := (&rotationCursor{}).nextVariant(pool, "other", func(variant) bool { return true }); err == nil {
 			t.Fatal("external override")
 		}
 		var bad []map[string]any
@@ -144,7 +144,7 @@ func TestRotationMultiplePools(t *testing.T) {
 	base := time.Unix(1800000000, 0)
 	var calls string
 	failure := errors.New("unavailable")
-	attempt := func(p RotationPolicy) error {
+	attempt := func(p RotationPolicy, _ *rotationCursor) error {
 		calls += p.Balancer
 		if p.Balancer == "a" {
 			return failure
@@ -188,8 +188,8 @@ func TestRotationInFlightIsPerTag(t *testing.T) {
 	r := RotationSchedule{}
 	now := time.Unix(1800000000, 0)
 	var calls string
-	record := func(p RotationPolicy) error { calls += p.Balancer; return nil }
-	err := r.run(now, true, "a", func(p RotationPolicy) error {
+	record := func(p RotationPolicy, _ *rotationCursor) error { calls += p.Balancer; return nil }
+	err := r.run(now, true, "a", func(p RotationPolicy, _ *rotationCursor) error {
 		if err := r.run(now, true, "a", record); err == nil {
 			t.Fatal("overlapping attempt on same tag")
 		}
@@ -200,5 +200,21 @@ func TestRotationInFlightIsPerTag(t *testing.T) {
 	}
 	if err := r.run(now, true, "a", record); err != nil || calls != "ba" {
 		t.Fatal("tag still locked after completion")
+	}
+}
+
+func TestRotationProbeLimitResumesBeyondFailures(t *testing.T) {
+	pool := []variant{{tag: "a"}, {tag: "b"}, {tag: "c"}, {tag: "d"}, {tag: "e"}, {tag: "f"}}
+	c := rotationCursor{}
+	seen := ""
+	probe := func(v variant) bool { seen += v.tag; return v.tag == "f" }
+	if _, err := c.nextVariant(pool, "a", probe); err == nil || seen != "bcd" {
+		t.Fatal(seen, err)
+	}
+	if got, err := c.nextVariant(pool, "a", probe); err != nil || got != "f" || seen != "bcdef" {
+		t.Fatal(got, seen, err)
+	}
+	if got, err := c.nextVariant(pool, "f", func(variant) bool { return true }); err != nil || got != "a" {
+		t.Fatal(got, err)
 	}
 }

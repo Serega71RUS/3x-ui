@@ -62,8 +62,11 @@ func TestRotationLive(t *testing.T) {
 	enc := base64.RawURLEncoding.EncodeToString
 	const account = "00000000-0000-4000-8000-000000000001"
 	fin := freeLoopbackPort(t)
-	names := []string{"a.test", "b.test", "c.test"}
-	sids := []string{"aa", "bb", "cc"}
+	names := make([]string, 50)
+	for i := range names {
+		names[i] = fmt.Sprintf("sni%02d.test", i+1)
+	}
+	sids := []string{"aa", "bb", "cc", "dd", "ee", "ff", "11", "22"}
 	dest := echo.Listener.Addr().(*net.TCPAddr).Port
 	rs := M{"target": target.Listener.Addr().String(), "privateKey": enc(key.Bytes()), "shortIds": sids, "serverNames": names}
 	stream := M{"security": "reality", "network": "xhttp", "realitySettings": rs, "xhttpSettings": M{"path": "/lab", "mode": "auto"}}
@@ -83,7 +86,7 @@ func TestRotationLive(t *testing.T) {
 	subID := serveOutboundSubscription(t, "proxy", func(_ int) string {
 		var lines []string
 		for i, name := range names {
-			lines = append(lines, fmt.Sprintf("vless://%s@127.0.0.1:%d?security=reality&type=xhttp&path=%%2Flab&fp=chrome&pbk=%s&sni=%s&sid=%s#%c", account, fin, enc(key.PublicKey().Bytes()), name, sids[i], 'a'+i))
+			lines = append(lines, fmt.Sprintf("vless://%s@127.0.0.1:%d?security=reality&type=xhttp&path=%%2Flab&fp=chrome&pbk=%s&sni=%s&sid=%s#rotation-6-%d", account, fin, enc(key.PublicKey().Bytes()), name, sids[i%len(sids)], i+1))
 		}
 		return strings.Join(lines, "\n")
 	})
@@ -94,7 +97,7 @@ func TestRotationLive(t *testing.T) {
 			t.Fatal(e)
 		}
 		obs, changed, e := svc.fetchAndStore(sub)
-		if e != nil || len(obs) != 3 || changed != want {
+		if e != nil || len(obs) != len(names) || changed != want {
 			t.Fatalf("refresh changed=%v size=%d err=%v", changed, len(obs), e)
 		}
 		return obs
@@ -107,7 +110,7 @@ func TestRotationLive(t *testing.T) {
 	if err := json.Unmarshal(mustJSON(t, obs), &extra); err != nil {
 		t.Fatal(err)
 	}
-	for i, v := range extra {
+	for i, v := range extra[:3] {
 		v["tag"] = fmt.Sprintf("second-%d", i)
 		all = append(all, v)
 	}
@@ -158,23 +161,23 @@ func TestRotationLive(t *testing.T) {
 	if err := SaveRotationSettings(settings); err != nil {
 		t.Fatal(err)
 	}
-	if schedule.RotateNow() == nil || liveBalancerOverride(t, proc, "b1") != "proxy-a" {
+	if schedule.RotateNow() == nil || liveBalancerOverride(t, proc, "b1") != "proxy-rotation-6-1" {
 		t.Fatal("failed probe changed route")
 	}
-	if rejected.Load() != 2 {
-		t.Fatalf("expected two HTTPS rejections, got %d", rejected.Load())
+	if rejected.Load() != maxRotationProbes {
+		t.Fatalf("expected bounded HTTPS rejections, got %d", rejected.Load())
 	}
 	if err := schedule.RotateBalancer("b2"); err != nil {
 		t.Fatal(err)
 	}
-	if liveBalancerOverride(t, proc, "b1") != "proxy-a" || liveBalancerOverride(t, proc, "b2") != "second-0" {
+	if liveBalancerOverride(t, proc, "b1") != "proxy-rotation-6-1" || liveBalancerOverride(t, proc, "b2") != "second-0" {
 		t.Fatal("manual rotation affected another pool")
 	}
 	// At the next shared deadline b1 has no healthy alternate. b2 must still advance.
 	if err := schedule.tick(time.Now().Add(31*time.Minute), false); err == nil {
 		t.Fatal("expected failed first pool")
 	}
-	if liveBalancerOverride(t, proc, "b1") != "proxy-a" || liveBalancerOverride(t, proc, "b2") != "second-1" {
+	if liveBalancerOverride(t, proc, "b1") != "proxy-rotation-6-1" || liveBalancerOverride(t, proc, "b2") != "second-1" {
 		t.Fatal("failure blocked independent pool")
 	}
 	check(persistent, 0)
@@ -189,7 +192,7 @@ func TestRotationLive(t *testing.T) {
 		if err := schedule.RotateNow(); err != nil {
 			t.Fatal(err)
 		}
-		if liveBalancerOverride(t, proc, "b1") != fmt.Sprintf("proxy-%c", 'a'+i%3) {
+		if liveBalancerOverride(t, proc, "b1") != fmt.Sprintf("proxy-rotation-6-%d", 1+i%len(names)) {
 			t.Fatal("wrong override", i)
 		}
 		check(persistent, i)
@@ -200,5 +203,5 @@ func TestRotationLive(t *testing.T) {
 	if liveBalancerOverride(t, proc, "b2") != "second-1" {
 		t.Fatal("second target changed")
 	}
-	t.Log("two isolated pools, 100 confirmed overrides, 10 unchanged refreshes, 100 fresh connections, 1 persistent connection")
+	t.Log("50 SNI, two isolated pools, 100 confirmed overrides, 10 unchanged refreshes, 100 fresh connections, 1 persistent connection")
 }

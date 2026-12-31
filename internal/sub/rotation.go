@@ -14,15 +14,19 @@ func rotationLinks(id int, email, base string, stream map[string]any, params map
 		return ""
 	}
 	policy, err := service.ReadRotationSettings()
-	if err != nil || !policy.Exports(id, email) {
+	rule, ok := policy.ExportRule(id, email)
+	if err != nil || !ok {
 		return ""
 	}
 	names, ids := service.RotationVariants(stream)
 	if len(names) < 2 || len(ids) == 0 {
 		return ""
 	}
-	var links []string
-	for i, name := range names[:min(3, len(names))] {
+	if !rule.AllSNI {
+		names = names[:min(3, len(names))]
+	}
+	links := make([]string, 0, len(names))
+	for i, name := range names {
 		params["sni"], params["sid"] = name, ids[i%len(ids)]
 		links = append(links, buildLinkWithParams(base, params, fmt.Sprintf("rotation-%d-%d", id, i+1)))
 	}

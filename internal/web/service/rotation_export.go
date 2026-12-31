@@ -18,21 +18,27 @@ type RotationExport struct {
 	Inbound int    `json:"inbound"`
 	Email   string `json:"email"`
 	Enabled bool   `json:"enabled"`
+	AllSNI  bool   `json:"allSNI,omitempty"`
 }
 
 func (s RotationSettings) Exports(id int, email string) bool {
+	_, enabled := s.ExportRule(id, email)
+	return enabled
+}
+
+func (s RotationSettings) ExportRule(id int, email string) (RotationExport, bool) {
 	if id <= 0 || email == "" {
-		return false
+		return RotationExport{}, false
 	}
 	if s.ExportInbound == id && s.ExportEmail == email {
-		return true
+		return RotationExport{Inbound: id, Email: email, Enabled: true, AllSNI: s.ExportAllSNI}, true
 	}
 	for _, r := range s.AdditionalExports {
 		if r.Enabled && r.Inbound == id && r.Email == email {
-			return true
+			return r, true
 		}
 	}
-	return false
+	return RotationExport{}, false
 }
 
 // RotationVariants keeps the picker and the raw-link generator in sync.
@@ -96,7 +102,7 @@ func RotationExportOptions() ([]RotationExportOption, error) {
 		}
 		ids = append(ids, in.ID)
 		index[in.ID] = len(out)
-		out = append(out, RotationExportOption{ID: in.ID, Remark: in.Remark, Count: min(3, len(names)), Clients: []string{}})
+		out = append(out, RotationExportOption{ID: in.ID, Remark: in.Remark, Count: len(names), Clients: []string{}})
 	}
 	if len(ids) == 0 {
 		return out, nil

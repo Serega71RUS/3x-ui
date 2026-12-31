@@ -25,10 +25,12 @@ interface Pool {
 interface ExportFields {
   exportInbound: number;
   exportEmail: string;
+  exportAllSNI?: boolean;
 }
 interface ExportRule {
   inbound: number;
   email: string;
+  allSNI?: boolean;
   enabled: boolean;
 }
 interface ExportOption {
@@ -65,11 +67,12 @@ export default function RotationSettings({
     try {
       const result = await HttpUtil.get<Policy>(endpoint);
       if (!result.success || !result.obj) return;
-      const { exportInbound, exportEmail, additionalExports, additional, ...first } = result.obj;
+      const { exportInbound, exportEmail, exportAllSNI, additionalExports, additional, ...first } =
+        result.obj;
       const choices = await HttpUtil.get<ExportOption[]>(endpoint + '/exports');
       setOptions(choices.success && Array.isArray(choices.obj) ? choices.obj : []);
       const legacy = exportInbound
-        ? [{ inbound: exportInbound, email: exportEmail, enabled: true }]
+        ? [{ inbound: exportInbound, email: exportEmail, enabled: true, allSNI: exportAllSNI }]
         : [];
       form.setFieldsValue({
         rules: [...legacy, ...(additionalExports ?? [])],
@@ -99,6 +102,7 @@ export default function RotationSettings({
         additional,
         exportInbound: primary?.inbound ?? 0,
         exportEmail: primary?.email ?? '',
+        exportAllSNI: primary?.allSNI ?? false,
         additionalExports: primary ? rules.slice(1) : rules,
       };
       const result = await HttpUtil.post(endpoint, { settings: JSON.stringify(settings) });
@@ -212,6 +216,19 @@ export default function RotationSettings({
                         label={label('exportEnabled')}
                         valuePropName="checked"
                         style={{ marginBottom: 0 }}
+                      >
+                        <Switch />
+                      </Form.Item>
+                      <Form.Item
+                        name={[name, 'allSNI']}
+                        label={label('allSNI')}
+                        valuePropName="checked"
+                        style={{ marginBottom: 0 }}
+                        extra={
+                          selected
+                            ? `${label('variants')} ${rules[name]?.allSNI ? selected.count : Math.min(3, selected.count)} / ${selected.count}`
+                            : undefined
+                        }
                       >
                         <Switch />
                       </Form.Item>

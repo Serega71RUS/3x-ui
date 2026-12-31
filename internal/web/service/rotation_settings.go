@@ -18,6 +18,7 @@ const rotationKey = "outboundRotationV1"
 type RotationSettings struct {
 	ExportInbound     int              `json:"exportInbound"`
 	ExportEmail       string           `json:"exportEmail"`
+	ExportAllSNI      bool             `json:"exportAllSNI,omitempty"`
 	AdditionalExports []RotationExport `json:"additionalExports"`
 	// Keep the first pool inline so V1 settings remain usable without migration.
 	RotationPolicy
@@ -145,6 +146,7 @@ type rotationTimer struct {
 	policy  RotationPolicy
 	next    time.Time
 	running bool
+	cursor  *rotationCursor
 }
 
 type RotationSchedule struct {
@@ -166,15 +168,15 @@ func (r *RotationSchedule) RotateBalancer(tag string) error {
 func (r *RotationSchedule) tick(now time.Time, manual bool) error {
 	return r.run(now, manual, "", applyRotation)
 }
-func applyRotation(p RotationPolicy) error {
-	job := RotationJob{tag: p.Balancer, probeURL: p.ProbeURL, expected: &p}
+func applyRotation(p RotationPolicy, cursor *rotationCursor) error {
+	job := RotationJob{tag: p.Balancer, probeURL: p.ProbeURL, expected: &p, cursor: cursor}
 	if err := job.rotate(job.healthy); err != nil {
 		return err
 	}
 	logger.Infof("outbound rotation: verified new target for %q", p.Balancer)
 	return nil
 }
-func (r *RotationSchedule) run(now time.Time, manual bool, tag string, rotate func(RotationPolicy) error) error {
+func (r *RotationSchedule) run(now time.Time, manual bool, tag string, rotate func(RotationPolicy, *rotationCursor) error) error {
 	// Cron callbacks can start a few milliseconds later than the next one.
 	if !manual {
 		now = now.Truncate(time.Second)
@@ -198,6 +200,7 @@ func (r *RotationSchedule) run(now time.Time, manual bool, tag string, rotate fu
 		active[p.Balancer] = t
 		if t.policy != p {
 			t.policy = p
+			t.cursor = &rotationCursor{}
 			t.next = now.Add(time.Duration(p.Minutes) * time.Minute)
 		}
 		if !p.Enabled || (manual && p.Balancer != tag) {
@@ -228,12 +231,13 @@ func (r *RotationSchedule) run(now time.Time, manual bool, tag string, rotate fu
 			}
 			continue
 		}
+		cursor := t.cursor
 		t.running = true
 		t.next = now.Add(time.Duration(p.Minutes) * time.Minute)
 		r.mu.Unlock()
 		err := func() error {
 			defer func() { r.mu.Lock(); t.running = false; r.mu.Unlock() }()
-			return rotate(p)
+			return rotate(p, cursor)
 		}()
 		if err != nil {
 			if manual {

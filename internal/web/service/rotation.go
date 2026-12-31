@@ -5,6 +5,7 @@ import (
 	"errors"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/web/service/outbound"
@@ -17,6 +18,7 @@ type RotationJob struct {
 	tag      string
 	probeURL string
 	expected *RotationPolicy
+	cursor   *rotationCursor
 }
 
 type variant struct {
@@ -24,7 +26,7 @@ type variant struct {
 	raw json.RawMessage
 }
 
-var errPool = errors.New("expected one dedicated selector and 2-3 equivalent XHTTP REALITY routes")
+var errPool = errors.New("expected one dedicated selector and at least two equivalent XHTTP REALITY routes")
 
 func rotationPool(cfg *xray.Config, tag string) ([]variant, error) {
 	var routing struct {
@@ -52,6 +54,7 @@ func rotationPool(cfg *xray.Config, tag string) ([]variant, error) {
 	var pool []variant
 	var base map[string]any
 	names := map[string]bool{}
+	tags := map[string]bool{}
 	for i, raw := range obs {
 		var ob map[string]any
 		if json.Unmarshal(raw, &ob) != nil {
@@ -76,21 +79,42 @@ func rotationPool(cfg *xray.Config, tag string) ([]variant, error) {
 		} else if !reflect.DeepEqual(base, ob) {
 			return nil, errPool
 		}
-		for _, v := range pool {
-			if v.tag == name {
-				return nil, errPool
-			}
+		if tags[name] {
+			return nil, errPool
 		}
+		tags[name] = true
 		pool = append(pool, variant{name, raw})
 	}
-	if len(pool) < 2 || len(pool) > 3 {
+	if len(pool) < 2 {
 		return nil, errPool
 	}
-	slices.SortFunc(pool, func(a, b variant) int { return strings.Compare(a.tag, b.tag) })
+	// Preserve existing tags and order numeric suffixes 1, 2, ... 10, 11.
+	// Fall back to lexical order for custom tags with different stems.
+	stem := pool[0].tag[:strings.LastIndexByte(pool[0].tag, '-')+1]
+	numbers := make(map[string]int, len(pool))
+	for _, v := range pool {
+		n, err := strconv.Atoi(strings.TrimPrefix(v.tag, stem))
+		if err != nil || n < 0 || !strings.HasPrefix(v.tag, stem) {
+			break
+		}
+		numbers[v.tag] = n
+	}
+	slices.SortFunc(pool, func(a, b variant) int {
+		if len(numbers) == len(pool) && numbers[a.tag] != numbers[b.tag] {
+			return numbers[a.tag] - numbers[b.tag]
+		}
+		return strings.Compare(a.tag, b.tag)
+	})
 	return pool, nil
 }
 
-func nextVariant(pool []variant, current string, healthy func(variant) bool) (string, error) {
+// Limit temporary Xray probes on failures. The same balancer resumes after
+// the last failed candidate on its next attempt if the override is unchanged.
+type rotationCursor struct{ current, last string }
+
+const maxRotationProbes = 3
+
+func (c *rotationCursor) nextVariant(pool []variant, current string, healthy func(variant) bool) (string, error) {
 	start := -1
 	if current != "" {
 		start = slices.IndexFunc(pool, func(v variant) bool { return v.tag == current })
@@ -98,13 +122,32 @@ func nextVariant(pool []variant, current string, healthy func(variant) bool) (st
 			return "", errors.New("override outside rotation pool")
 		}
 	}
-	for step := 1; step <= len(pool); step++ {
-		v := pool[(start+step)%len(pool)]
-		if v.tag != current && healthy(v) {
-			return v.tag, nil
+	if c != nil && c.current == current && c.last != "" {
+		if idx := slices.IndexFunc(pool, func(v variant) bool { return v.tag == c.last }); idx >= 0 {
+			start = idx
 		}
 	}
-	return "", errors.New("no healthy alternative, keeping current route")
+	probes := 0
+	for step := 1; step <= len(pool); step++ {
+		v := pool[(start+step)%len(pool)]
+		if v.tag == current {
+			continue
+		}
+		if healthy(v) {
+			if c != nil {
+				*c = rotationCursor{}
+			}
+			return v.tag, nil
+		}
+		probes++
+		if c != nil {
+			*c = rotationCursor{current: current, last: v.tag}
+		}
+		if probes >= maxRotationProbes {
+			break
+		}
+	}
+	return "", errors.New("no healthy alternative in this attempt, keeping current route")
 }
 
 func (j *RotationJob) healthy(cfg *xray.Config, v variant) bool {
@@ -132,7 +175,7 @@ func (j *RotationJob) rotate(probe func(*xray.Config, variant) bool) error {
 	if err != nil {
 		return errors.New("cannot read balancer")
 	}
-	target, err := nextVariant(pool, before.Override, func(v variant) bool { return probe(cfg, v) })
+	target, err := j.cursor.nextVariant(pool, before.Override, func(v variant) bool { return probe(cfg, v) })
 	if err != nil {
 		return err
 	}
