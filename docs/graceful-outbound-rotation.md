@@ -38,6 +38,16 @@ Each attempt validates the current pool, walks numbered tags in numeric order af
 
 The cron job takes ownership of each enabled balancer. Manual selections within the pool are subject to rotation on the next tick. A target outside the pool pauses switching. Disabling the job does not clear an already applied override. The normal panel restart and config reconciliation rules still apply. Avoid removing pool members while traffic is live. A real subscription change, revocation, core restart or network outage may still interrupt sessions.
 
+## Monitoring
+
+Open **Xray > Balancer > Balancer settings > Graceful rotation > Monitoring** on the consumer. Pick a saved balancer. Monitoring uses the running core's override for new connections. If there is no override, Xray's strategy selects a route. Existing sessions can still use other routes. The next attempt is the scheduler's due time. It can start on the next minute tick. Times are shown in the browser's local time zone.
+
+The routes table shows SNI, ShortID, the latest observed HTTPS result with its timestamp and elapsed time, and cumulative bytes per outbound tag from panel accounting. A dash indicates missing or disabled counters. Reusing an outbound tag may carry its totals over to a different SNI. A successful probe describes a past check. Unchecked routes have no availability result. Neither traffic totals nor successful checks prove that an individual session stayed open.
+
+The panel retains the most recent 100 manual and scheduled attempts per configured balancer in memory. Counts continue beyond the history limit. A panel restart or removing the balancer from the scheduler clears its history. No history is reconstructed from logs. Changing the probe URL invalidates previous probe badges.
+
+The administrator-only GET endpoint `/panel/api/xray/rotation/status?balancer=rotate-lab` returns the saved balancer's snapshot. The monitoring view refreshes every 15 seconds while visible. This request never starts a probe, rotates a target or resets a counter. The response includes ShortIDs, so keep it private.
+
 ## Verification
 
 Run the following in a Linux checkout with CGO and the toolchain from go.mod.

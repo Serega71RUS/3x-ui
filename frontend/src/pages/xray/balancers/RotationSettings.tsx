@@ -7,12 +7,14 @@ import {
   InputNumber,
   Modal,
   Select,
+  Segmented,
   Space,
   Switch,
   Typography,
   message,
 } from 'antd';
 import { useTranslation } from 'react-i18next';
+import RotationDashboard from './RotationDashboard';
 import { HttpUtil } from '@/utils';
 
 interface Pool {
@@ -55,6 +57,8 @@ export default function RotationSettings({
   const [form] = Form.useForm<Fields>();
   const [toast, holder] = message.useMessage();
   const [open, setOpen] = useState(false);
+  const [monitor, setMonitor] = useState(false);
+  const [savedTags, setSavedTags] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   const [canRotate, setCanRotate] = useState(false);
   const [options, setOptions] = useState<ExportOption[]>([]);
@@ -79,6 +83,8 @@ export default function RotationSettings({
         pools: [first, ...(additional ?? [])],
       });
       setCanRotate(true);
+      setMonitor(false);
+      setSavedTags([first, ...(additional ?? [])].map((p) => p.balancer).filter(Boolean));
       setOpen(true);
     } finally {
       setBusy(false);
@@ -108,6 +114,7 @@ export default function RotationSettings({
       const result = await HttpUtil.post(endpoint, { settings: JSON.stringify(settings) });
       if (result.success) {
         setCanRotate(true);
+        setSavedTags([first, ...additional].map((p) => p.balancer).filter(Boolean));
         toast.success(label('saved'));
       }
     } finally {
@@ -135,6 +142,7 @@ export default function RotationSettings({
         {label('title')}
       </Button>
       <Modal
+        width={monitor ? 940 : 580}
         title={label('title')}
         open={open}
         forceRender
@@ -147,13 +155,28 @@ export default function RotationSettings({
             <Button onClick={() => setOpen(false)} disabled={busy}>
               {label('close')}
             </Button>
-            <Button type="primary" loading={busy} onClick={() => form.submit()}>
-              {label('save')}
-            </Button>
+            {!monitor && (
+              <Button type="primary" loading={busy} onClick={() => form.submit()}>
+                {label('save')}
+              </Button>
+            )}
           </Space>
         }
       >
+        <Segmented
+          block
+          style={{ marginBottom: 16 }}
+          disabled={busy}
+          value={monitor ? 'status' : 'settings'}
+          onChange={(v) => setMonitor(v === 'status')}
+          options={[
+            { value: 'settings', label: label('settings') },
+            { value: 'status', label: label('dashboard') },
+          ]}
+        />
+        {open && monitor && <RotationDashboard tags={savedTags} />}
         <Form
+          style={{ display: monitor ? 'none' : undefined }}
           form={form}
           layout="vertical"
           disabled={busy}

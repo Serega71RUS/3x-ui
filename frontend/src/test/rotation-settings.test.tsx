@@ -152,3 +152,56 @@ it('opts just the selected export into all 50 names', async () => {
     additionalExports: [],
   });
 });
+
+it('reads the live route only in monitoring and leaves unsaved edits alone', async () => {
+  vi.clearAllMocks();
+  const p = {
+    enabled: true,
+    balancer: 'b1',
+    minutes: 30,
+    probeURL: 'https://probe.test/',
+    exportInbound: 0,
+    exportEmail: '',
+  };
+  const now = Date.now();
+  const probe = { tag: 'west-1', sni: 'a.test', ok: true, duration: 42, at: now };
+  const data = {
+    enabled: true,
+    running: false,
+    live: true,
+    current: 'west-1',
+    updated: now,
+    last: now,
+    next: now + 60000,
+    successes: 1,
+    failures: 0,
+    routes: [
+      { tag: 'west-1', sni: 'a.test', shortId: 'abcd', up: 1024, down: 2048, probe },
+      { tag: 'west-2', sni: 'b.test', shortId: 'ef', up: null, down: null },
+    ],
+    events: [{ at: now, from: 'west-2', to: 'west-1', manual: false, probes: [probe] }],
+  };
+  vi.mocked(HttpUtil.get)
+    .mockResolvedValueOnce(new Msg(true, '', p))
+    .mockResolvedValueOnce(new Msg(true, '', []))
+    .mockResolvedValue(new Msg(true, '', data));
+  const { container } = renderWithProviders(<RotationSettings tags={['b1']} refresh={vi.fn()} />);
+  fireEvent.click(container.querySelector('button')!);
+  fireEvent.click(await screen.findByRole('switch'));
+  expect(HttpUtil.get).toHaveBeenCalledTimes(2);
+  const nav = document.querySelectorAll('.ant-segmented-item');
+  fireEvent.click(nav[1]);
+  await waitFor(() => expect(screen.getAllByText('a.test').length).toBeGreaterThan(0));
+  expect(HttpUtil.get).toHaveBeenLastCalledWith(
+    '/panel/api/xray/rotation/status',
+    { balancer: 'b1' },
+    expect.anything(),
+  );
+  expect(screen.getByText('2.00 KB')).toBeTruthy();
+  expect(screen.getByText('b.test')).toBeTruthy();
+  fireEvent.click(screen.getAllByRole('tab')[1]);
+  expect(await screen.findByText('west-2 → west-1')).toBeTruthy();
+  fireEvent.click(nav[0]);
+  expect((await screen.findByRole('switch')).getAttribute('aria-checked')).toBe('false');
+  expect(HttpUtil.post).not.toHaveBeenCalled();
+});

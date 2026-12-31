@@ -144,7 +144,7 @@ func TestRotationMultiplePools(t *testing.T) {
 	base := time.Unix(1800000000, 0)
 	var calls string
 	failure := errors.New("unavailable")
-	attempt := func(p RotationPolicy, _ *rotationCursor) error {
+	attempt := func(p RotationPolicy, _ *rotationCursor, _ *RotationEvent) error {
 		calls += p.Balancer
 		if p.Balancer == "a" {
 			return failure
@@ -188,8 +188,8 @@ func TestRotationInFlightIsPerTag(t *testing.T) {
 	r := RotationSchedule{}
 	now := time.Unix(1800000000, 0)
 	var calls string
-	record := func(p RotationPolicy, _ *rotationCursor) error { calls += p.Balancer; return nil }
-	err := r.run(now, true, "a", func(p RotationPolicy, _ *rotationCursor) error {
+	record := func(p RotationPolicy, _ *rotationCursor, _ *RotationEvent) error { calls += p.Balancer; return nil }
+	err := r.run(now, true, "a", func(p RotationPolicy, _ *rotationCursor, _ *RotationEvent) error {
 		if err := r.run(now, true, "a", record); err == nil {
 			t.Fatal("overlapping attempt on same tag")
 		}

@@ -72,6 +72,7 @@ func (a *XraySettingController) initRouter(g *gin.RouterGroup) {
 	g.POST("/balancerStatus", a.balancerStatus)
 	g.POST("/balancerOverride", a.balancerOverride)
 	g.GET("/rotation", a.rotationSettings)
+	g.GET("/rotation/status", a.rotationStatus)
 	g.GET("/rotation/exports", a.rotationExports)
 	g.POST("/rotation", a.saveRotationSettings)
 	g.POST("/rotation/now", a.rotateNow)
@@ -507,6 +508,12 @@ func (a *XraySettingController) balancerOverride(c *gin.Context) {
 		return
 	}
 	jsonObj(c, "", nil)
+}
+
+func (a *XraySettingController) rotationStatus(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
+	status, err := service.PanelRotation.Status(c.Query("balancer"))
+	jsonObj(c, status, err)
 }
 
 func (a *XraySettingController) rotationExports(c *gin.Context) {

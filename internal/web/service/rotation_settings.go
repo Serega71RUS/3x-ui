@@ -143,6 +143,7 @@ func SaveRotationSettings(s RotationSettings) error {
 
 // Per-tag state survives reordering. Never hold the schedule lock during HTTPS.
 type rotationTimer struct {
+	rotationHistory
 	policy  RotationPolicy
 	next    time.Time
 	running bool
@@ -168,15 +169,15 @@ func (r *RotationSchedule) RotateBalancer(tag string) error {
 func (r *RotationSchedule) tick(now time.Time, manual bool) error {
 	return r.run(now, manual, "", applyRotation)
 }
-func applyRotation(p RotationPolicy, cursor *rotationCursor) error {
-	job := RotationJob{tag: p.Balancer, probeURL: p.ProbeURL, expected: &p, cursor: cursor}
+func applyRotation(p RotationPolicy, cursor *rotationCursor, event *RotationEvent) error {
+	job := RotationJob{tag: p.Balancer, probeURL: p.ProbeURL, expected: &p, cursor: cursor, event: event}
 	if err := job.rotate(job.healthy); err != nil {
 		return err
 	}
 	logger.Infof("outbound rotation: verified new target for %q", p.Balancer)
 	return nil
 }
-func (r *RotationSchedule) run(now time.Time, manual bool, tag string, rotate func(RotationPolicy, *rotationCursor) error) error {
+func (r *RotationSchedule) run(now time.Time, manual bool, tag string, rotate func(RotationPolicy, *rotationCursor, *RotationEvent) error) error {
 	// Cron callbacks can start a few milliseconds later than the next one.
 	if !manual {
 		now = now.Truncate(time.Second)
@@ -199,6 +200,9 @@ func (r *RotationSchedule) run(now time.Time, manual bool, tag string, rotate fu
 		}
 		active[p.Balancer] = t
 		if t.policy != p {
+			if t.policy.ProbeURL != p.ProbeURL {
+				t.latest = nil
+			}
 			t.policy = p
 			t.cursor = &rotationCursor{}
 			t.next = now.Add(time.Duration(p.Minutes) * time.Minute)
@@ -236,8 +240,17 @@ func (r *RotationSchedule) run(now time.Time, manual bool, tag string, rotate fu
 		t.next = now.Add(time.Duration(p.Minutes) * time.Minute)
 		r.mu.Unlock()
 		err := func() error {
+			event := RotationEvent{Manual: manual}
 			defer func() { r.mu.Lock(); t.running = false; r.mu.Unlock() }()
-			return rotate(p, cursor)
+			err := rotate(p, cursor, &event)
+			event.At = time.Now().UnixMilli()
+			if err != nil {
+				event.Error = err.Error()
+			}
+			r.mu.Lock()
+			t.record(event, t.policy.ProbeURL == p.ProbeURL)
+			r.mu.Unlock()
+			return err
 		}()
 		if err != nil {
 			if manual {

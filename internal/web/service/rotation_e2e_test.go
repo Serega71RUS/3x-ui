@@ -21,6 +21,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mhsanaei/3x-ui/v3/internal/database"
+	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 )
 
@@ -118,6 +120,7 @@ func TestRotationLive(t *testing.T) {
 	entry := freeLoopbackPort(t)
 	cfg.InboundConfigs = append(cfg.InboundConfigs, xray.InboundConfig{Tag: "test", Listen: mustJSON(t, "127.0.0.1"), Port: entry, Protocol: "dokodemo-door", Settings: mustJSON(t, M{"address": "127.0.0.1", "port": dest, "network": "tcp"})})
 	cfg.RouterConfig = mustJSON(t, M{"balancers": []M{{"tag": "b1", "selector": []string{"proxy-"}}, {"tag": "b2", "selector": []string{"second-"}}}, "rules": []M{{"inboundTag": []string{"api"}, "outboundTag": "api", "type": "field"}, {"inboundTag": []string{"test"}, "balancerTag": "b1", "type": "field"}}})
+	cfg.Policy = mustJSON(t, M{"system": M{"statsOutboundUplink": true, "statsOutboundDownlink": true}})
 	proc, _ := startBalancerConfig(t, cfg, port)
 	prev := balancerOverrides
 	balancerOverrides = balancerOverrideSet{}
@@ -167,6 +170,16 @@ func TestRotationLive(t *testing.T) {
 	if rejected.Load() != maxRotationProbes {
 		t.Fatalf("expected bounded HTTPS rejections, got %d", rejected.Load())
 	}
+	failed, err := schedule.Status("b1")
+	if err != nil || !failed.Live || failed.Current != "proxy-rotation-6-1" || failed.Failures != 1 || len(failed.Events) != 2 || len(failed.Events[0].Probes) != 3 || failed.Events[0].Probes[0].OK || failed.Events[0].Error == "" || failed.Routes[0].Probe != nil || failed.Routes[1].Probe == nil {
+		t.Fatal("failed attempt not reflected in dashboard", err)
+	}
+	if _, err := schedule.Status("unknown"); err == nil {
+		t.Fatal("unconfigured status allowed")
+	}
+	if rejected.Load() != maxRotationProbes {
+		t.Fatal("dashboard triggered a probe")
+	}
 	if err := schedule.RotateBalancer("b2"); err != nil {
 		t.Fatal(err)
 	}
@@ -202,6 +215,27 @@ func TestRotationLive(t *testing.T) {
 	}
 	if liveBalancerOverride(t, proc, "b2") != "second-1" {
 		t.Fatal("second target changed")
+	}
+	if err := database.GetDB().Create(&model.OutboundTraffics{Tag: "proxy-rotation-6-1", Up: 123, Down: 456}).Error; err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		view, err := schedule.Status("b1")
+		if err != nil || !view.Live || len(view.Routes) != 50 || view.Current != "proxy-rotation-6-1" || view.Successes != 101 || view.Failures != 2 || view.Next <= view.Last || len(view.Events) != rotationHistoryLimit || view.Events[0].To != view.Current || !view.Events[0].Manual {
+			t.Fatal("invalid dashboard counters", err)
+		}
+		first := view.Routes[0]
+		if first.SNI != names[0] || first.ShortID != sids[0] || first.Probe == nil || !first.Probe.OK || first.Up == nil || *first.Up != 123 || first.Down == nil || *first.Down != 456 || view.Routes[1].Up != nil {
+			t.Fatal("invalid per-route status")
+		}
+		raw := string(mustJSON(t, view))
+		if strings.Contains(raw, account) || strings.Contains(raw, health.URL) || strings.Contains(raw, enc(key.PublicKey().Bytes())) {
+			t.Fatal("unrelated connection data in response")
+		}
+	}
+	other, err := schedule.Status("b2")
+	if err != nil || other.Successes != 2 || other.Failures != 0 || other.Events[0].Manual {
+		t.Fatal("balancer history leaked across pools")
 	}
 	t.Log("50 SNI, two isolated pools, 100 confirmed overrides, 10 unchanged refreshes, 100 fresh connections, 1 persistent connection")
 }

@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/web/service/outbound"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
@@ -19,6 +20,7 @@ type RotationJob struct {
 	probeURL string
 	expected *RotationPolicy
 	cursor   *rotationCursor
+	event    *RotationEvent
 }
 
 type variant struct {
@@ -175,7 +177,18 @@ func (j *RotationJob) rotate(probe func(*xray.Config, variant) bool) error {
 	if err != nil {
 		return errors.New("cannot read balancer")
 	}
-	target, err := j.cursor.nextVariant(pool, before.Override, func(v variant) bool { return probe(cfg, v) })
+	if j.event != nil {
+		j.event.From = before.Override
+	}
+	target, err := j.cursor.nextVariant(pool, before.Override, func(v variant) bool {
+		start := time.Now()
+		ok := probe(cfg, v)
+		if j.event != nil {
+			sni, _ := v.identity()
+			j.event.Probes = append(j.event.Probes, RotationProbe{Tag: v.tag, SNI: sni, OK: ok, At: time.Now().UnixMilli(), Duration: time.Since(start).Milliseconds()})
+		}
+		return ok
+	})
 	if err != nil {
 		return err
 	}
@@ -206,6 +219,9 @@ func (j *RotationJob) rotate(probe func(*xray.Config, variant) bool) error {
 	after, err := api.GetBalancerInfo(j.tag)
 	if err != nil || after.Override != target {
 		return errors.New("override result unconfirmed")
+	}
+	if j.event != nil {
+		j.event.To = after.Override
 	}
 	return nil
 }
