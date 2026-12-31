@@ -4,7 +4,9 @@ Lab only. Both features are opt-in. No database migration or changes to Xray-cor
 
 ## Export on the donor
 
-Open Xray > Balancers > Graceful rotation as an administrator. Enter inbound ID `7` and the exact client email field `lab-client` for this example. Save both fields together. Clear both to disable pool export. Leave automatic rotation off on a donor-only panel. Only one pair is supported. The raw VLESS XHTTP REALITY link generator emits up to three normal links with the same account. SNI and nonempty hexadecimal ShortID sets are sorted and deduplicated. The first three names are paired with IDs in order, wrapping when fewer IDs are available. At least two names and one valid ID are required. The links use stable remarks such as `rotation-7-1`. Reordering the same list does not change the pool. Changes to membership can replace existing variants.
+Open Xray > Balancers > Graceful rotation as an administrator. Choose Add export rule. Select a VLESS XHTTP REALITY inbound and a dedicated client from its list. Enable the rule and save. Repeat for other inbound/client pairs. A client on two inbounds needs one rule per inbound. Use separate subscription IDs for independent pools. Keep the node rotation switch off on a donor-only panel.
+
+Each row can be disabled or removed independently. Either action restores ordinary link generation for that pair on the next subscription fetch. This may change the downstream pool, so redirect its traffic before removing variants. Existing single-pair settings load as the first enabled rule. The raw VLESS XHTTP REALITY link generator emits up to three normal links with the same account. SNI and nonempty hexadecimal ShortID sets are sorted and deduplicated. The first three names are paired with IDs in order, wrapping when fewer IDs are available. At least two names and one valid ID are required. The links use stable remarks such as `rotation-7-1`. Reordering the same list does not change the pool. Changes to membership can replace existing variants.
 
 Use the basic raw export without external proxies or host overrides. With no opt-in, a different client, or insufficient variants, the usual generator remains in effect. This is not a new format for JSON or Clash. The intended consumer is a dedicated node that may receive multiple allowed pairs.
 
@@ -14,13 +16,15 @@ Import into a new subscription with a dedicated prefix such as `lab`. Verify the
 
 In the consumer panel, open the same dialog. Leave the export fields empty on a consumer-only node. Select the dedicated balancer, set an interval of 1–1440 minutes (default 30), and enter an HTTPS URL under your control returning 2xx without redirects. Omit credentials, query strings and fragments. Enable rotation and save. Use the manual button to check the saved configuration.
 
-Settings are stored in the panel database. Each card has its own enabled flag, interval, HTTPS probe and manual action. Add a card for every additional saved balancer. Use distinct tags and dedicated, non-overlapping selectors. The donor still exports one client per panel. Removing a card stops future rotations and leaves the Xray balancer and its current override in place.
+Settings are stored in the panel database. Each card has its own enabled flag, interval, HTTPS probe and manual action. Add a card for every additional saved balancer. Use distinct tags and dedicated, non-overlapping selectors. Each pool should consume its own dedicated donor subscription. Removing a card stops future rotations and leaves the Xray balancer and its current override in place.
 
 The scheduler checks once per minute. The first check after startup or a policy change starts a fresh interval. A manual attempt restarts only that balancer's interval. Editing an unrelated card does not reset other timers. Attempts for the same tag cannot overlap. Due balancers run sequentially within a scheduler tick to limit temporary Xray processes. A failed pool is reported by tag and the remaining pools are still attempted.
 
 The admin API supports GET and POST at `/panel/api/xray/rotation`. POST accepts a form field named `settings` containing the full JSON object. POST to `/panel/api/xray/rotation/now` with the form field `balancer` runs only that saved tag. Omitting the tag runs the first card for compatibility. Unknown or disabled tags are rejected.
 
-The first card uses the original top-level fields. The optional `additional` array contains entries with `enabled`, `balancer`, `minutes` and `probeURL`. Omitting the array preserves existing additional cards. Sending an empty array removes them. Duplicate tags are rejected, including disabled entries.
+GET `/panel/api/xray/rotation/exports` lists eligible inbounds with their IDs, remarks, variant counts and enabled client emails. It requires administrator access. The first export, when enabled, uses `exportInbound` and `exportEmail`. Other rows go into `additionalExports` as objects with `inbound`, `email` and `enabled`. If the first row is disabled, use zero and an empty string for the legacy pair and put all rows in the array. Omission preserves the array, and an explicit empty array clears it. Duplicate inbound/email pairs are rejected.
+
+The first balancer card uses the original top-level fields. The optional `additional` array contains entries with `enabled`, `balancer`, `minutes` and `probeURL`. Omitting the array preserves existing additional cards. Sending an empty array removes them. Duplicate tags are rejected, including disabled entries.
 
 ```json
 {"exportInbound":0,"exportEmail":"","enabled":true,"balancer":"rotate-lab","minutes":30,"probeURL":"https://example.org/health"}

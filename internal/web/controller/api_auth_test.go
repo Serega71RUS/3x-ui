@@ -167,6 +167,7 @@ func TestManagedOpenVPNAndRotationRequireAdmin(t *testing.T) {
 			{http.MethodGet, "/openvpnStatus"},
 			{http.MethodPost, "/openvpnPreflight"},
 			{http.MethodGet, "/rotation"},
+			{http.MethodGet, "/rotation/exports"},
 			{http.MethodPost, "/rotation"},
 			{http.MethodPost, "/rotation/now"},
 		} {

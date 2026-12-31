@@ -26,8 +26,20 @@ interface ExportFields {
   exportInbound: number;
   exportEmail: string;
 }
-type Policy = ExportFields & Pool & { additional?: Pool[] | null };
-type Fields = ExportFields & { pools: Pool[] };
+interface ExportRule {
+  inbound: number;
+  email: string;
+  enabled: boolean;
+}
+interface ExportOption {
+  id: number;
+  remark: string;
+  count: number;
+  clients: string[];
+}
+type Policy = ExportFields &
+  Pool & { additional?: Pool[] | null; additionalExports?: ExportRule[] | null };
+type Fields = { rules: ExportRule[]; pools: Pool[] };
 const endpoint = '/panel/api/xray/rotation';
 
 export default function RotationSettings({
@@ -43,6 +55,8 @@ export default function RotationSettings({
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [canRotate, setCanRotate] = useState(false);
+  const [options, setOptions] = useState<ExportOption[]>([]);
+  const rules = Form.useWatch('rules', form) ?? [];
   const pools = Form.useWatch('pools', form) ?? [];
   const label = (key: string) => t('pages.xray.rotation.' + key);
 
@@ -51,10 +65,14 @@ export default function RotationSettings({
     try {
       const result = await HttpUtil.get<Policy>(endpoint);
       if (!result.success || !result.obj) return;
-      const { exportInbound, exportEmail, additional, ...first } = result.obj;
+      const { exportInbound, exportEmail, additionalExports, additional, ...first } = result.obj;
+      const choices = await HttpUtil.get<ExportOption[]>(endpoint + '/exports');
+      setOptions(choices.success && Array.isArray(choices.obj) ? choices.obj : []);
+      const legacy = exportInbound
+        ? [{ inbound: exportInbound, email: exportEmail, enabled: true }]
+        : [];
       form.setFieldsValue({
-        exportInbound: exportInbound || undefined,
-        exportEmail,
+        rules: [...legacy, ...(additionalExports ?? [])],
         pools: [first, ...(additional ?? [])],
       });
       setCanRotate(true);
@@ -72,11 +90,16 @@ export default function RotationSettings({
         balancer: p.balancer || '',
         probeURL: p.probeURL?.trim() || '',
       }));
+      // Only put an enabled first row into the legacy fields. Older panels
+      // ignore extra rows, so a downgrade cannot activate a disabled rule.
+      const rules = values.rules ?? [];
+      const primary = rules[0]?.enabled ? rules[0] : undefined;
       const settings = {
         ...first,
         additional,
-        exportInbound: values.exportInbound || 0,
-        exportEmail: values.exportEmail?.trim() || '',
+        exportInbound: primary?.inbound ?? 0,
+        exportEmail: primary?.email ?? '',
+        additionalExports: primary ? rules.slice(1) : rules,
       };
       const result = await HttpUtil.post(endpoint, { settings: JSON.stringify(settings) });
       if (result.success) {
@@ -134,14 +157,81 @@ export default function RotationSettings({
           onValuesChange={() => setCanRotate(false)}
         >
           <Typography.Paragraph type="secondary">{label('exportHint')}</Typography.Paragraph>
-          <Space wrap align="start">
-            <Form.Item name="exportInbound" label={label('inbound')}>
-              <InputNumber min={1} precision={0} />
-            </Form.Item>
-            <Form.Item name="exportEmail" label={label('client')}>
-              <Input autoComplete="off" maxLength={254} />
-            </Form.Item>
-          </Space>
+          <Form.List name="rules">
+            {(fields, { add, remove }) => (
+              <Space orientation="vertical" style={{ width: '100%', marginBottom: 16 }}>
+                {fields.map(({ key, name }) => {
+                  const selected = options.find((o) => o.id === rules[name]?.inbound);
+                  const taken = new Set(
+                    rules
+                      .filter((r, i) => i !== name && r?.inbound === selected?.id)
+                      .map((r) => r?.email),
+                  );
+                  return (
+                    <Card
+                      key={key}
+                      size="small"
+                      title={label('exportTitle') + ' ' + (name + 1)}
+                      extra={
+                        <Button type="link" danger onClick={() => remove(name)}>
+                          {label('remove')}
+                        </Button>
+                      }
+                    >
+                      <Form.Item
+                        name={[name, 'inbound']}
+                        label={label('inbound')}
+                        rules={[{ required: true }]}
+                      >
+                        <Select
+                          showSearch={{ optionFilterProp: 'label' }}
+                          options={options.map((o) => ({
+                            value: o.id,
+                            label: '#' + o.id + ' · ' + o.remark + ' · ' + o.count + ' SNI',
+                          }))}
+                          onChange={() => form.setFieldValue(['rules', name, 'email'], undefined)}
+                        />
+                      </Form.Item>
+                      <Form.Item
+                        name={[name, 'email']}
+                        label={label('client')}
+                        rules={[{ required: true }]}
+                      >
+                        <Select
+                          showSearch
+                          disabled={busy || !selected}
+                          options={(selected?.clients ?? []).map((email) => ({
+                            value: email,
+                            label: email,
+                            disabled: taken.has(email),
+                          }))}
+                        />
+                      </Form.Item>
+                      <Form.Item
+                        name={[name, 'enabled']}
+                        label={label('exportEnabled')}
+                        valuePropName="checked"
+                        style={{ marginBottom: 0 }}
+                      >
+                        <Switch />
+                      </Form.Item>
+                    </Card>
+                  );
+                })}
+                <Button
+                  block
+                  type="dashed"
+                  disabled={!options.some((o) => o.clients.length > 0)}
+                  onClick={() => add({ enabled: true })}
+                >
+                  {label('addExport')}
+                </Button>
+                {!options.some((o) => o.clients.length > 0) && (
+                  <Typography.Text type="secondary">{label('noExports')}</Typography.Text>
+                )}
+              </Space>
+            )}
+          </Form.List>
           <Typography.Paragraph type="secondary">{label('hint')}</Typography.Paragraph>
           <Form.List name="pools">
             {(fields, { add, remove }) => (

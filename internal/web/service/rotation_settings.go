@@ -16,8 +16,9 @@ import (
 const rotationKey = "outboundRotationV1"
 
 type RotationSettings struct {
-	ExportInbound int    `json:"exportInbound"`
-	ExportEmail   string `json:"exportEmail"`
+	ExportInbound     int              `json:"exportInbound"`
+	ExportEmail       string           `json:"exportEmail"`
+	AdditionalExports []RotationExport `json:"additionalExports"`
 	// Keep the first pool inline so V1 settings remain usable without migration.
 	RotationPolicy
 	Additional []RotationPolicy `json:"additional"`
@@ -33,6 +34,17 @@ type RotationPolicy struct {
 func (s RotationSettings) validate() error {
 	if s.ExportInbound < 0 || (s.ExportInbound == 0) != (s.ExportEmail == "") || len(s.ExportEmail) > 254 || strings.TrimSpace(s.ExportEmail) != s.ExportEmail {
 		return errors.New("provide both inbound ID and client email, or neither")
+	}
+	seenExports := map[exportPair]bool{{s.ExportInbound, s.ExportEmail}: true}
+	for _, r := range s.AdditionalExports {
+		if r.Inbound <= 0 || r.Email == "" || len(r.Email) > 254 || strings.TrimSpace(r.Email) != r.Email {
+			return errors.New("invalid rotation export client")
+		}
+		key := exportPair{r.Inbound, r.Email}
+		if seenExports[key] {
+			return errors.New("duplicate rotation export client")
+		}
+		seenExports[key] = true
 	}
 	seen := make(map[string]bool)
 	for i, p := range s.policies() {
@@ -101,13 +113,18 @@ var rotationCommit sync.Mutex
 func SaveRotationSettings(s RotationSettings) error {
 	rotationCommit.Lock()
 	defer rotationCommit.Unlock()
-	// A single-pool client omits the list. Only an explicit [] removes all extras.
-	if s.Additional == nil {
+	// Older clients omit the lists. Only an explicit [] clears a list.
+	if s.Additional == nil || s.AdditionalExports == nil {
 		previous, err := ReadRotationSettings()
 		if err != nil {
 			return err
 		}
-		s.Additional = previous.Additional
+		if s.Additional == nil {
+			s.Additional = previous.Additional
+		}
+		if s.AdditionalExports == nil {
+			s.AdditionalExports = previous.AdditionalExports
+		}
 	}
 	if err := s.validate(); err != nil {
 		return err
@@ -116,7 +133,11 @@ func SaveRotationSettings(s RotationSettings) error {
 	if err != nil {
 		return err
 	}
-	return (&SettingService{}).saveSetting(rotationKey, string(b))
+	if err := (&SettingService{}).saveSetting(rotationKey, string(b)); err != nil {
+		return err
+	}
+	InvalidateSubData()
+	return nil
 }
 
 // Per-tag state survives reordering. Never hold the schedule lock during HTTPS.

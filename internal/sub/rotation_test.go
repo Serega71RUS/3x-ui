@@ -47,6 +47,27 @@ func TestRotationExport(t *testing.T) {
 			t.Fatal("unchanged pool produced different links")
 		}
 	}
+	second := charVlessInbound(raw)
+	second.Id = 8
+	secondLinks := func() string { return (&SubService{}).genVlessLink(second, "user") }
+	policy, err := service.ReadRotationSettings()
+	if err != nil {
+		t.Fatal(err)
+	}
+	policy.AdditionalExports = []service.RotationExport{{Inbound: 8, Email: "user", Enabled: true}}
+	if err := service.SaveRotationSettings(policy); err != nil {
+		t.Fatal(err)
+	}
+	if render() != first || len(splitLinkLines(secondLinks())) != 3 {
+		t.Fatal("second rule affected primary export")
+	}
+	policy.AdditionalExports[0].Enabled = false
+	if err := service.SaveRotationSettings(policy); err != nil {
+		t.Fatal(err)
+	}
+	if render() != first || len(splitLinkLines(secondLinks())) != 1 {
+		t.Fatal("disabled rule still active")
+	}
 	in.StreamSettings = strings.Replace(raw, `"c.test","a.test","b.test","b.test"`, `"only.test"`, 1)
 	if len(splitLinkLines(render())) != 1 {
 		t.Fatal("not enough variants")

@@ -37,6 +37,7 @@ it('rotates a saved pool and blocks manual rotation after disabling it', async (
   expect(url).toBe(endpoint);
   expect(JSON.parse((data as { settings: string }).settings)).toEqual({
     ...policy,
+    additionalExports: [],
     additional: [],
     enabled: false,
   });
@@ -71,5 +72,43 @@ it('targets just the second pool and removes it explicitly', async () => {
   await waitFor(() => expect(HttpUtil.post).toHaveBeenCalledTimes(2));
   expect(
     JSON.parse((vi.mocked(HttpUtil.post).mock.calls[1][1] as { settings: string }).settings),
-  ).toEqual({ ...p, exportInbound: 0, exportEmail: '', additional: [] });
+  ).toEqual({ ...p, exportInbound: 0, exportEmail: '', additionalExports: [], additional: [] });
+});
+
+it('loads a legacy export and keeps the second rule active when disabling the first', async () => {
+  vi.clearAllMocks();
+  const p = { enabled: false, balancer: '', minutes: 30, probeURL: '' };
+  const extra = { enabled: true, inbound: 8, email: 'second' };
+  vi.mocked(HttpUtil.get)
+    .mockResolvedValueOnce(
+      new Msg(true, '', {
+        ...p,
+        exportInbound: 6,
+        exportEmail: 'first',
+        additionalExports: [extra],
+      }),
+    )
+    .mockResolvedValueOnce(
+      new Msg(true, '', [
+        { id: 6, remark: 'west', count: 3, clients: ['first'] },
+        { id: 8, remark: 'east', count: 2, clients: ['second'] },
+      ]),
+    );
+  vi.mocked(HttpUtil.post).mockResolvedValue(new Msg(true, '', null));
+  const { container } = renderWithProviders(<RotationSettings tags={[]} refresh={vi.fn()} />);
+  fireEvent.click(container.querySelector('button')!);
+  await waitFor(() => expect(screen.getAllByRole('switch')).toHaveLength(3));
+  expect(screen.getByText('first')).toBeTruthy();
+  expect(screen.getByText('second')).toBeTruthy();
+  fireEvent.click(screen.getAllByRole('switch')[0]);
+  fireEvent.click(document.querySelector('.ant-modal-footer .ant-btn-primary')!);
+  await waitFor(() => expect(HttpUtil.post).toHaveBeenCalledTimes(1));
+  const [, data] = vi.mocked(HttpUtil.post).mock.calls[0];
+  expect(JSON.parse((data as { settings: string }).settings)).toEqual({
+    ...p,
+    additional: [],
+    exportInbound: 0,
+    exportEmail: '',
+    additionalExports: [{ inbound: 6, email: 'first', enabled: false }, extra],
+  });
 });
