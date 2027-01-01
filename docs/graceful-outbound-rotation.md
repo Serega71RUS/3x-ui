@@ -44,7 +44,11 @@ Open **Xray > Balancer > Balancer settings > Graceful rotation > Monitoring** on
 
 The routes table shows SNI, ShortID, the latest observed HTTPS result with its timestamp and elapsed time, and cumulative bytes per outbound tag from panel accounting. A dash indicates missing or disabled counters. Reusing an outbound tag may carry its totals over to a different SNI. A successful probe describes a past check. Unchecked routes have no availability result. Neither traffic totals nor successful checks prove that an individual session stayed open.
 
-The panel retains the most recent 100 manual and scheduled attempts per configured balancer in memory. Counts continue beyond the history limit. A panel restart or removing the balancer from the scheduler clears its history. No history is reconstructed from logs. Changing the probe URL invalidates previous probe badges.
+The panel database retains the latest 100 events and cumulative switch counters per balancer tag across restarts. Reusing the same balancer tag reuses that history. Changing the probe URL hides results from the old URL. **Check** probes one saved route, even when excluded, and records the result without switching, counting a rotation or changing the timer.
+
+**Exclude** skips a tag and SNI pair in future rotation attempts. At least two eligible routes must remain. The current override stays in place until a successful switch. Exclusion does not change the underlying Xray strategy or prevent selection outside this scheduler. **Restore** returns a route to the candidate list.
+
+**Last 24 hours** sums minute-by-minute changes in panel counters since sampling started, limited to a rolling day. The first reading sets a baseline. A lower counter starts counting again from zero. Last traffic is the last observed increase, including any background activity. Disabled or missing counters can leave gaps.
 
 The administrator-only GET endpoint `/panel/api/xray/rotation/status?balancer=rotate-lab` returns the saved balancer's snapshot. The monitoring view refreshes every 15 seconds while visible. This request never starts a probe, rotates a target or resets a counter. The response includes ShortIDs, so keep it private.
 

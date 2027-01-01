@@ -218,3 +218,35 @@ func TestRotationProbeLimitResumesBeyondFailures(t *testing.T) {
 		t.Fatal(got, err)
 	}
 }
+
+func TestRotationUsageWindow(t *testing.T) {
+	var u routeUsage
+	u.observe(1, 100, 200)
+	u.observe(2, 120, 240)
+	u.observe(3, 5, 10)
+	u.observe(4, 5, 10)
+	if a, b := u.totals(4); a != 25 || b != 50 || u.Last != 3 {
+		t.Fatal(u)
+	}
+	u.observe(dayMS+2, 5, 10)
+	if a, b := u.totals(dayMS + 2); a != 5 || b != 10 || len(u.Samples) != 1 {
+		t.Fatal(u)
+	}
+	if a, b := u.totals(dayMS + 3); a != 0 || b != 0 {
+		t.Fatal(u)
+	}
+}
+
+func TestRotationExclusionFloor(t *testing.T) {
+	pool := []variant{{tag: "a"}, {tag: "b"}, {tag: "c"}}
+	h := rotationHistory{}
+	if h.setExcluded(pool, pool[0], true) != nil || h.setExcluded(pool, pool[1], true) == nil {
+		t.Fatal("minimum routes")
+	}
+	if len(eligibleRoutes(pool, "", h.Excluded)) != 2 || len(eligibleRoutes(pool, "a", h.Excluded)) != 3 {
+		t.Fatal("cursor anchor")
+	}
+	if h.setExcluded(pool, pool[0], false) != nil || len(h.Excluded) != 0 {
+		t.Fatal("restore")
+	}
+}

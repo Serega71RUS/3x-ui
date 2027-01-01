@@ -76,6 +76,7 @@ func (a *XraySettingController) initRouter(g *gin.RouterGroup) {
 	g.GET("/rotation/exports", a.rotationExports)
 	g.POST("/rotation", a.saveRotationSettings)
 	g.POST("/rotation/now", a.rotateNow)
+	g.POST("/rotation/route", a.rotationRoute)
 	g.POST("/routeTest", a.routeTest)
 	g.GET("/masterRouting", a.listMasterRouting)
 	g.POST("/masterRouting", a.acceptMasterRouting)
@@ -535,6 +536,10 @@ func (a *XraySettingController) saveRotationSettings(c *gin.Context) {
 		return
 	}
 	jsonObj(c, "", service.SaveRotationSettings(settings))
+}
+
+func (a *XraySettingController) rotationRoute(c *gin.Context) {
+	jsonObj(c, "", service.PanelRotation.RouteAction(c.PostForm("balancer"), c.PostForm("tag"), c.PostForm("sni"), c.PostForm("action")))
 }
 
 func (a *XraySettingController) rotateNow(c *gin.Context) {

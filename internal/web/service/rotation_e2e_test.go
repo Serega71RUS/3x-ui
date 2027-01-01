@@ -237,5 +237,48 @@ func TestRotationLive(t *testing.T) {
 	if err != nil || other.Successes != 2 || other.Failures != 0 || other.Events[0].Manual {
 		t.Fatal("balancer history leaked across pools")
 	}
+	now := time.Now()
+	if err := sampleRotationTraffic(now.Add(-time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if err := database.GetDB().Model(&model.OutboundTraffics{}).Where("tag = ?", "proxy-rotation-6-1").Updates(map[string]any{"up": 173, "down": 556}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := sampleRotationTraffic(now); err != nil {
+		t.Fatal(err)
+	}
+	second := "proxy-rotation-6-2"
+	if err := schedule.RouteAction("b1", second, "stale.test", "exclude"); err == nil {
+		t.Fatal("accepted stale route")
+	}
+	for _, op := range []string{"exclude", "check"} {
+		if err := schedule.RouteAction("b1", second, names[1], op); err != nil {
+			t.Fatal(err)
+		}
+	}
+	restarted := RotationSchedule{}
+	view, err := restarted.Status("b1")
+	if err != nil || view.Successes != 101 || view.Failures != 2 || !view.Events[0].CheckOnly || !view.Routes[1].Excluded || !view.Routes[1].Probe.OK || view.Current != "proxy-rotation-6-1" {
+		t.Fatal("manual probe or persisted state", err)
+	}
+	usage := view.Routes[0]
+	if usage.DayUp == nil || *usage.DayUp != 50 || usage.DayDown == nil || *usage.DayDown != 100 || usage.LastUsed != now.UnixMilli() || view.Routes[1].DayUp != nil {
+		t.Fatal("unexpected usage after scheduler restart", usage)
+	}
+	for _, key := range []string{`"events":`, `"successes":101`, `"failures":2`} {
+		if !strings.Contains(string(mustJSON(t, view)), key) {
+			t.Fatal("missing response field", key)
+		}
+	}
+	if err := restarted.RotateNow(); err != nil {
+		t.Fatal(err)
+	}
+	if liveBalancerOverride(t, proc, "b1") != "proxy-rotation-6-3" {
+		t.Fatal("excluded route selected")
+	}
+	if err := restarted.RouteAction("b1", second, names[1], "include"); err != nil {
+		t.Fatal(err)
+	}
+	check(persistent, 101)
 	t.Log("50 SNI, two isolated pools, 100 confirmed overrides, 10 unchanged refreshes, 100 fresh connections, 1 persistent connection")
 }

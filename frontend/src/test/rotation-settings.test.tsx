@@ -1,5 +1,6 @@
 import { expect, it, vi } from 'vitest';
 import { fireEvent, screen, waitFor } from '@testing-library/react';
+import RotationDashboard from '@/pages/xray/balancers/RotationDashboard';
 import RotationSettings from '@/pages/xray/balancers/RotationSettings';
 import { HttpUtil, Msg } from '@/utils';
 import { renderWithProviders } from './test-utils';
@@ -204,4 +205,65 @@ it('reads the live route only in monitoring and leaves unsaved edits alone', asy
   fireEvent.click(nav[0]);
   expect((await screen.findByRole('switch')).getAttribute('aria-checked')).toBe('false');
   expect(HttpUtil.post).not.toHaveBeenCalled();
+});
+
+it('checks one route without switching and displays daily deltas and exclusions', async () => {
+  vi.clearAllMocks();
+  const routes = ['a', 'b', 'c'].map((tag) => ({
+    tag,
+    sni: tag + '.test',
+    shortId: '00',
+    up: 2048,
+    down: 0,
+    dayUp: 1024,
+    dayDown: 0,
+    excluded: false,
+  }));
+  const snapshot = {
+    enabled: true,
+    live: true,
+    current: 'a',
+    routes,
+    events: [],
+    successes: 0,
+    failures: 0,
+  };
+  vi.mocked(HttpUtil.get).mockResolvedValue(new Msg(true, '', snapshot));
+  vi.mocked(HttpUtil.post).mockResolvedValue(new Msg(true, '', null));
+  const { container } = renderWithProviders(<RotationDashboard tags={['b1']} />);
+  await screen.findByText('b.test');
+  fireEvent.click(container.querySelectorAll('.ant-segmented-item')[1]);
+  expect(screen.getAllByText('1.00 KB')).toHaveLength(3);
+  const buttons = () => container.querySelectorAll('tbody tr[data-row-key="b"] button');
+  fireEvent.click(buttons()[0]);
+  await waitFor(() =>
+    expect(HttpUtil.post).toHaveBeenCalledWith(
+      '/panel/api/xray/rotation/route',
+      { balancer: 'b1', tag: 'b', sni: 'b.test', action: 'check' },
+      expect.anything(),
+    ),
+  );
+  await waitFor(() => expect(HttpUtil.get).toHaveBeenCalledTimes(2));
+  vi.mocked(HttpUtil.get).mockResolvedValue(
+    new Msg(true, '', {
+      ...snapshot,
+      routes: routes.map((r) => ({ ...r, excluded: r.tag === 'b' })),
+    }),
+  );
+  await waitFor(() => expect(buttons()[1].hasAttribute('disabled')).toBe(false));
+  fireEvent.click(buttons()[1]);
+  await waitFor(() =>
+    expect(
+      container.querySelector('tr[data-row-key="a"] .ant-btn-link')?.hasAttribute('disabled'),
+    ).toBe(true),
+  );
+  expect(vi.mocked(HttpUtil.post).mock.calls[1][1]).toMatchObject({ action: 'exclude', tag: 'b' });
+  await waitFor(() => expect(buttons()[1].hasAttribute('disabled')).toBe(false));
+  fireEvent.click(buttons()[1]);
+  await waitFor(() =>
+    expect(vi.mocked(HttpUtil.post).mock.calls[2][1]).toMatchObject({
+      action: 'include',
+      tag: 'b',
+    }),
+  );
 });

@@ -7,7 +7,9 @@ import {
   Empty,
   Input,
   Row,
+  Segmented,
   Select,
+  Tooltip,
   Space,
   Spin,
   Statistic,
@@ -26,6 +28,11 @@ type Route = {
   tag: string;
   sni: string;
   shortId: string;
+  excluded: boolean;
+  dayUp: number | null;
+  dayDown: number | null;
+  since: number;
+  lastUsed: number;
   up: number | null;
   down: number | null;
   probe?: Probe;
@@ -33,6 +40,7 @@ type Route = {
 type Attempt = {
   at: number;
   manual: boolean;
+  checkOnly?: boolean;
   from: string;
   to: string;
   error?: string;
@@ -40,6 +48,7 @@ type Attempt = {
 };
 interface Snapshot {
   enabled: boolean;
+  minutes: number;
   running: boolean;
   current: string;
   next: number;
@@ -93,6 +102,10 @@ function BalancerStatus({ tag }: { tag: string }) {
   const [data, setData] = useState<Snapshot>();
   const [failed, setFailed] = useState(false);
   const [query, setQuery] = useState('');
+  const [daily, setDaily] = useState(false);
+  const [filter, setFilter] = useState('all');
+  const [busy, setBusy] = useState('');
+  const [actionError, setActionError] = useState('');
   const [refresh, setRefresh] = useState(0);
   useEffect(() => {
     let stopped = false;
@@ -131,15 +144,43 @@ function BalancerStatus({ tag }: { tag: string }) {
   }, [tag, refresh]);
 
   const reload = (
-    <Button size="small" icon={<ReloadOutlined />} onClick={() => setRefresh((v) => v + 1)}>
+    <Button
+      size="small"
+      icon={<ReloadOutlined aria-hidden="true" />}
+      onClick={() => setRefresh((v) => v + 1)}
+    >
       {label('reload')}
     </Button>
   );
   if (!data)
     return failed ? <Alert type="warning" title={label('readFailed')} action={reload} /> : <Spin />;
   const active = data.routes.find((r) => r.tag === data.current);
-  const rows = data.routes.filter((r) =>
-    (r.tag + ' ' + r.sni).toLowerCase().includes(query.trim().toLowerCase()),
+  const eligible = data.routes.filter((r) => !r.excluded).length;
+  const action = async (r: Route, op: 'check' | 'exclude' | 'include') => {
+    if (busy) return;
+    setBusy(r.tag + op);
+    setActionError('');
+    try {
+      const result = await HttpUtil.post(
+        '/panel/api/xray/rotation/route',
+        { balancer: tag, tag: r.tag, sni: r.sni, action: op },
+        { timeout: 60000, silent: true },
+      );
+      if (!result.success) setActionError(result.msg || label('actionFailed'));
+    } catch {
+      setActionError(label('actionFailed'));
+    } finally {
+      setBusy('');
+      setRefresh((v) => v + 1);
+    }
+  };
+  const rows = data.routes.filter(
+    (r) =>
+      (filter === 'all' ||
+        (filter === 'excluded' && r.excluded) ||
+        (filter === 'failed' && r.probe?.ok === false) ||
+        (filter === 'untested' && !r.probe)) &&
+      (r.tag + ' ' + r.sni + ' ' + r.shortId).toLowerCase().includes(query.trim().toLowerCase()),
   );
   const probeTag = (p?: Probe) =>
     !p ? (
@@ -159,6 +200,14 @@ function BalancerStatus({ tag }: { tag: string }) {
           {label('updated')} {stamp(data.updated)}
         </Typography.Text>
         {reload}
+        <Tag>
+          {label('eligible')} {eligible}/{data.routes.length}
+        </Tag>
+        {data.enabled && data.minutes && (
+          <Tag>
+            {data.minutes} {label('minuteUnit')}
+          </Tag>
+        )}
       </Space>
       {!data.live && <Alert showIcon type="warning" title={label('unavailable')} />}
       {data.live && (
@@ -180,6 +229,10 @@ function BalancerStatus({ tag }: { tag: string }) {
           </Space>
         </Card>
       )}
+      {actionError && (
+        <Alert type="error" title={actionError} closable onClose={() => setActionError('')} />
+      )}
+      {active?.excluded && <Alert type="warning" title={label('pendingExit')} />}
       <Row gutter={[12, 12]}>
         {[
           [label('last'), stamp(data.last)],
@@ -210,18 +263,40 @@ function BalancerStatus({ tag }: { tag: string }) {
             label: label('routes') + ' (' + data.routes.length + ')',
             children: (
               <>
-                <Input.Search
-                  allowClear
-                  placeholder={label('search')}
-                  onChange={(e) => setQuery(e.target.value)}
-                  style={{ maxWidth: 360, marginBottom: 12 }}
-                />
+                <Space wrap style={{ marginBottom: 12 }}>
+                  <Input.Search
+                    aria-label={label('search')}
+                    allowClear
+                    placeholder={label('search')}
+                    onChange={(e) => setQuery(e.target.value)}
+                    style={{ width: 260 }}
+                  />
+                  <Select
+                    aria-label={label('filter')}
+                    value={filter}
+                    onChange={setFilter}
+                    style={{ width: 178 }}
+                    options={['all', 'failed', 'untested', 'excluded'].map((value) => ({
+                      value,
+                      label: label(value),
+                    }))}
+                  />
+                  <Segmented
+                    value={daily ? 'day' : 'total'}
+                    onChange={(v) => setDaily(v === 'day')}
+                    options={['total', 'day'].map((value) => ({ value, label: label(value) }))}
+                  />
+                </Space>
                 <Table<Route>
                   size="small"
                   dataSource={rows}
                   rowKey="tag"
-                  pagination={{ pageSize: 8, showSizeChanger: false }}
-                  scroll={{ x: 680 }}
+                  pagination={{
+                    defaultPageSize: 10,
+                    showSizeChanger: true,
+                    pageSizeOptions: [10, 25, 50, 100],
+                  }}
+                  scroll={{ x: 1010 }}
                   columns={[
                     {
                       title: 'SNI / ShortID',
@@ -229,7 +304,8 @@ function BalancerStatus({ tag }: { tag: string }) {
                         <div>
                           <Space wrap>
                             {r.tag === data.current && <Tag color="green">{label('selected')}</Tag>}
-                            <strong>{r.sni}</strong>
+                            {r.excluded && <Tag>{label('excluded')}</Tag>}
+                            <strong style={{ overflowWrap: 'anywhere' }}>{r.sni}</strong>
                           </Space>
                           <div>
                             <Typography.Text type="secondary">
@@ -249,18 +325,64 @@ function BalancerStatus({ tag }: { tag: string }) {
                       ),
                     },
                     {
+                      title: label('lastUsed'),
+                      render: (_, r) => (
+                        <Tooltip
+                          title={r.since ? label('since') + ' ' + stamp(r.since) : undefined}
+                        >
+                          {stamp(r.lastUsed)}
+                        </Tooltip>
+                      ),
+                      sorter: (a, b) => (a.lastUsed || 0) - (b.lastUsed || 0),
+                    },
+                    {
                       title: label('down'),
                       align: 'right',
-                      dataIndex: 'down',
+                      dataIndex: daily ? 'dayDown' : 'down',
                       render: bytes,
-                      sorter: (a, b) => (a.down ?? -1) - (b.down ?? -1),
+                      sorter: (a, b) =>
+                        ((daily ? a.dayDown : a.down) ?? -1) - ((daily ? b.dayDown : b.down) ?? -1),
                     },
                     {
                       title: label('up'),
                       align: 'right',
-                      dataIndex: 'up',
+                      dataIndex: daily ? 'dayUp' : 'up',
                       render: bytes,
-                      sorter: (a, b) => (a.up ?? -1) - (b.up ?? -1),
+                      sorter: (a, b) =>
+                        ((daily ? a.dayUp : a.up) ?? -1) - ((daily ? b.dayUp : b.up) ?? -1),
+                    },
+                    {
+                      title: label('actions'),
+                      render: (_, r) => (
+                        <Space orientation="vertical" size={2}>
+                          <Button
+                            size="small"
+                            loading={busy === r.tag + 'check'}
+                            disabled={!!busy}
+                            onClick={() => void action(r, 'check')}
+                          >
+                            {label('check')}
+                          </Button>
+                          <Tooltip
+                            title={
+                              !r.excluded && eligible <= 2
+                                ? label('minimum')
+                                : label('exclusionHint')
+                            }
+                          >
+                            <span>
+                              <Button
+                                type="link"
+                                size="small"
+                                disabled={!!busy || (!r.excluded && eligible <= 2)}
+                                onClick={() => void action(r, r.excluded ? 'include' : 'exclude')}
+                              >
+                                {label(r.excluded ? 'include' : 'exclude')}
+                              </Button>
+                            </span>
+                          </Tooltip>
+                        </Space>
+                      ),
                     },
                   ]}
                 />
@@ -276,7 +398,11 @@ function BalancerStatus({ tag }: { tag: string }) {
                 size="small"
                 dataSource={data.events}
                 rowKey="at"
-                pagination={{ pageSize: 8, showSizeChanger: false }}
+                pagination={{
+                  defaultPageSize: 10,
+                  showSizeChanger: true,
+                  pageSizeOptions: [10, 25, 50, 100],
+                }}
                 scroll={{ x: 630 }}
                 columns={[
                   {
@@ -284,7 +410,9 @@ function BalancerStatus({ tag }: { tag: string }) {
                     render: (_, e) => (
                       <>
                         {stamp(e.at)}
-                        <div>{label(e.manual ? 'manual' : 'scheduled')}</div>
+                        <div>
+                          {label(e.checkOnly ? 'check' : e.manual ? 'manual' : 'scheduled')}
+                        </div>
                       </>
                     ),
                   },
@@ -293,10 +421,16 @@ function BalancerStatus({ tag }: { tag: string }) {
                     render: (_, e) => (
                       <>
                         <Tag color={e.error ? 'error' : 'success'}>
-                          {label(e.error ? 'failed' : 'rotated')}
+                          {label(e.error ? 'failed' : e.checkOnly ? 'passed' : 'rotated')}
                         </Tag>
                         <div>
-                          {e.from || '—'} → {e.to || '—'}
+                          {e.checkOnly ? (
+                            e.probes?.[0]?.tag
+                          ) : (
+                            <>
+                              {e.from || '—'} → {e.to || '—'}
+                            </>
+                          )}
                         </div>
                         {e.error && <Typography.Text type="danger">{e.error}</Typography.Text>}
                       </>

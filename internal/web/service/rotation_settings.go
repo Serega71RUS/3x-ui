@@ -143,7 +143,6 @@ func SaveRotationSettings(s RotationSettings) error {
 
 // Per-tag state survives reordering. Never hold the schedule lock during HTTPS.
 type rotationTimer struct {
-	rotationHistory
 	policy  RotationPolicy
 	next    time.Time
 	running bool
@@ -158,6 +157,9 @@ type RotationSchedule struct {
 var PanelRotation RotationSchedule
 
 func (r *RotationSchedule) Run() {
+	if err := sampleRotationTraffic(time.Now()); err != nil {
+		logger.Warning("rotation traffic sampling: ", err)
+	}
 	if err := r.tick(time.Now(), false); err != nil {
 		logger.Warning("outbound rotation: ", err)
 	}
@@ -200,9 +202,7 @@ func (r *RotationSchedule) run(now time.Time, manual bool, tag string, rotate fu
 		}
 		active[p.Balancer] = t
 		if t.policy != p {
-			if t.policy.ProbeURL != p.ProbeURL {
-				t.latest = nil
-			}
+
 			t.policy = p
 			t.cursor = &rotationCursor{}
 			t.next = now.Add(time.Duration(p.Minutes) * time.Minute)
@@ -247,9 +247,7 @@ func (r *RotationSchedule) run(now time.Time, manual bool, tag string, rotate fu
 			if err != nil {
 				event.Error = err.Error()
 			}
-			r.mu.Lock()
-			t.record(event, t.policy.ProbeURL == p.ProbeURL)
-			r.mu.Unlock()
+			saveAttempt(p, event)
 			return err
 		}()
 		if err != nil {

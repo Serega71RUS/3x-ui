@@ -142,7 +142,7 @@ export default function RotationSettings({
         {label('title')}
       </Button>
       <Modal
-        width={monitor ? 940 : 580}
+        width={monitor ? 1180 : 580}
         title={label('title')}
         open={open}
         forceRender

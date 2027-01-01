@@ -82,6 +82,7 @@ func allModels() []any {
 		&model.User{},
 		&model.Inbound{},
 		&model.OutboundTraffics{},
+		&model.RotationState{},
 		&model.Setting{},
 		&model.InboundClientIps{},
 		&xray.ClientTraffic{},

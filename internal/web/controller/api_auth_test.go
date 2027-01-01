@@ -171,6 +171,7 @@ func TestManagedOpenVPNAndRotationRequireAdmin(t *testing.T) {
 			{http.MethodGet, "/rotation/exports"},
 			{http.MethodPost, "/rotation"},
 			{http.MethodPost, "/rotation/now"},
+			{http.MethodPost, "/rotation/route"},
 		} {
 			path := endpoint.path
 			req := httptest.NewRequest(endpoint.method, "/panel/api/xray"+path, nil)

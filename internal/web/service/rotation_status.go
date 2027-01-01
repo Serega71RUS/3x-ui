@@ -19,51 +19,60 @@ type RotationProbe struct {
 	OK       bool   `json:"ok"`
 }
 type RotationEvent struct {
-	At     int64           `json:"at"`
-	Manual bool            `json:"manual"`
-	From   string          `json:"from"`
-	To     string          `json:"to"`
-	Error  string          `json:"error,omitempty"`
-	Probes []RotationProbe `json:"probes"`
+	At        int64           `json:"at"`
+	CheckOnly bool            `json:"checkOnly,omitempty"`
+	Manual    bool            `json:"manual"`
+	From      string          `json:"from"`
+	To        string          `json:"to"`
+	Error     string          `json:"error,omitempty"`
+	Probes    []RotationProbe `json:"probes"`
 }
 type rotationHistory struct {
-	events              []RotationEvent
-	latest              map[string]RotationProbe
-	lastSuccess         int64
-	successes, failures int
+	ProbeURL            string
+	Excluded            map[string]string
+	Events              []RotationEvent
+	Latest              map[string]RotationProbe
+	LastSuccess         int64
+	Successes, Failures int
 }
 
-// Called with the scheduler mutex held. Completed events are immutable.
+// Called under historyMu. Completed events are immutable.
 func (h *rotationHistory) record(e RotationEvent, updateProbes bool) {
-	if e.Error == "" {
-		h.successes++
-		h.lastSuccess = e.At
-	} else {
-		h.failures++
+	if !e.CheckOnly && e.Error == "" {
+		h.Successes++
+		h.LastSuccess = e.At
+	} else if !e.CheckOnly {
+		h.Failures++
 	}
 	if updateProbes {
-		if h.latest == nil {
-			h.latest = make(map[string]RotationProbe)
+		if h.Latest == nil {
+			h.Latest = make(map[string]RotationProbe)
 		}
 		for _, p := range e.Probes {
-			h.latest[p.Tag] = p
+			h.Latest[p.Tag] = p
 		}
 	}
-	if len(h.events) == rotationHistoryLimit {
-		h.events = h.events[1:]
+	if len(h.Events) == rotationHistoryLimit {
+		h.Events = h.Events[1:]
 	}
-	h.events = append(h.events, e)
+	h.Events = append(h.Events, e)
 }
 
 type RotationRoute struct {
-	Tag     string         `json:"tag"`
-	SNI     string         `json:"sni"`
-	ShortID string         `json:"shortId"`
-	Up      *int64         `json:"up"`
-	Down    *int64         `json:"down"`
-	Probe   *RotationProbe `json:"probe,omitempty"`
+	Excluded bool           `json:"excluded"`
+	DayUp    *int64         `json:"dayUp"`
+	DayDown  *int64         `json:"dayDown"`
+	LastUsed int64          `json:"lastUsed"`
+	Since    int64          `json:"since"`
+	Tag      string         `json:"tag"`
+	SNI      string         `json:"sni"`
+	ShortID  string         `json:"shortId"`
+	Up       *int64         `json:"up"`
+	Down     *int64         `json:"down"`
+	Probe    *RotationProbe `json:"probe,omitempty"`
 }
 type RotationStatus struct {
+	Minutes   int             `json:"minutes"`
 	Enabled   bool            `json:"enabled"`
 	Running   bool            `json:"running"`
 	Current   string          `json:"current"`
@@ -104,16 +113,24 @@ func (r *RotationSchedule) Status(tag string) (RotationStatus, error) {
 	}
 	policy := policies[idx]
 	status.Enabled = policy.Enabled
+	status.Minutes = policy.Minutes
 	status.Updated = time.Now().UnixMilli()
-	status.Events = []RotationEvent{}
+	h, err := readHistory(tag)
+	if err != nil {
+		return status, err
+	}
+	usage := map[string]routeUsage{}
+	if err := readRotationField(tag, "traffic", &usage); err != nil {
+		return status, err
+	}
+	status.Events = append([]RotationEvent{}, h.Events...)
+	status.Successes = h.Successes
+	status.Failures = h.Failures
+	status.Last = h.LastSuccess
 	status.Routes = []RotationRoute{}
 	r.mu.Lock()
 	if timer := r.timers[tag]; timer != nil {
 		status.Running = timer.running
-		status.Successes = timer.successes
-		status.Failures = timer.failures
-		status.Last = timer.lastSuccess
-		status.Events = append(status.Events, timer.events...)
 		if timer.policy == policy && policy.Enabled {
 			status.Next = timer.next.UnixMilli()
 		}
@@ -162,16 +179,22 @@ func (r *RotationSchedule) Status(tag string) (RotationStatus, error) {
 				route.Down = &bytes[1]
 			}
 		}
-		status.Routes = append(status.Routes, route)
-	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if timer := r.timers[tag]; timer != nil && timer.policy.ProbeURL == policy.ProbeURL {
-		for i, v := range status.Routes {
-			if probe, ok := timer.latest[v.Tag]; ok && probe.SNI == v.SNI {
-				status.Routes[i].Probe = &probe
+		route.Excluded = h.Excluded[v.tag] == sni
+		if probe, ok := h.Latest[v.tag]; ok && probe.SNI == sni && policy.ProbeURL == h.ProbeURL {
+			route.Probe = &probe
+		}
+		if u, ok := usage[v.tag]; ok && u.SNI == sni {
+			route.LastUsed = u.Last
+			route.Since = max(u.Since, status.Updated-dayMS)
+			up, down := u.totals(status.Updated)
+			if policyCfg.System.Up {
+				route.DayUp = &up
+			}
+			if policyCfg.System.Down {
+				route.DayDown = &down
 			}
 		}
+		status.Routes = append(status.Routes, route)
 	}
 	return status, nil
 }

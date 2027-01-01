@@ -180,6 +180,16 @@ func (j *RotationJob) rotate(probe func(*xray.Config, variant) bool) error {
 	if j.event != nil {
 		j.event.From = before.Override
 	}
+	if j.expected != nil {
+		h, err := readHistory(j.tag)
+		if err != nil {
+			return errors.New("cannot read route exclusions")
+		}
+		pool = eligibleRoutes(pool, before.Override, h.Excluded)
+		if len(pool) == 0 {
+			return errPool
+		}
+	}
 	target, err := j.cursor.nextVariant(pool, before.Override, func(v variant) bool {
 		start := time.Now()
 		ok := probe(cfg, v)
@@ -198,6 +208,15 @@ func (j *RotationJob) rotate(probe func(*xray.Config, variant) bool) error {
 		latest, e := ReadRotationSettings()
 		if e != nil || !latest.contains(*j.expected) {
 			return errors.New("rotation settings changed during probe")
+		}
+		h, e := readHistory(j.tag)
+		if e != nil {
+			return errors.New("cannot verify route exclusions")
+		}
+		for _, v := range pool {
+			if v.tag == target && isExcluded(v, h.Excluded) {
+				return errors.New("route excluded during probe")
+			}
 		}
 	}
 	lock.Lock()
